@@ -1,0 +1,339 @@
+// Prisma Schema for Secure University Attendance Management System
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  ADMINISTRATOR
+  PRINCIPAL
+  FACULTY
+  STUDENT
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum SessionStatus {
+  ACTIVE
+  ENDED
+  CANCELLED
+}
+
+enum QrTokenStatus {
+  ACTIVE
+  USED
+  EXPIRED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  EXCUSED
+}
+
+model University {
+  id        String   @id @default(uuid())
+  name      String
+  code      String   @unique
+  domain    String?
+  address   String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  departments   Department[]
+  users         User[]
+  academicYears AcademicYear[]
+
+  @@map("universities")
+}
+
+model Department {
+  id           String   @id @default(uuid())
+  universityId String   @map("university_id")
+  name         String
+  code         String
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  university University  @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  students   Student[]
+  faculty    Faculty[]
+  courses    Course[]
+  classrooms Classroom[]
+
+  @@unique([universityId, code])
+  @@map("departments")
+}
+
+model AcademicYear {
+  id           String   @id @default(uuid())
+  universityId String   @map("university_id")
+  name         String
+  startDate    DateTime @map("start_date")
+  endDate      DateTime @map("end_date")
+  isCurrent    Boolean  @default(false) @map("is_current")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  university University @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  semesters  Semester[]
+
+  @@map("academic_years")
+}
+
+model Semester {
+  id             String   @id @default(uuid())
+  academicYearId String   @map("academic_year_id")
+  name           String
+  termNumber     Int      @map("term_number")
+  startDate      DateTime @map("start_date")
+  endDate        DateTime @map("end_date")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  academicYear   AcademicYear    @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
+  classSchedules ClassSchedule[]
+
+  @@map("semesters")
+}
+
+model User {
+  id           String     @id @default(uuid())
+  universityId String?    @map("university_id")
+  email        String     @unique
+  fullName     String     @map("full_name")
+  passwordHash String?    @map("password_hash")
+  avatarUrl    String?    @map("avatar_url")
+  role         Role
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  university       University?         @relation(fields: [universityId], references: [id], onDelete: SetNull)
+  studentProfile   Student?
+  facultyProfile   Faculty?
+  sessionsCreated  AttendanceSession[] @relation("SessionsCreated")
+  auditLogs        AuditLog[]          @relation("UserAuditLogs")
+  correctedRecords AttendanceRecord[]  @relation("RecordsCorrected")
+
+  @@index([email])
+  @@index([role])
+  @@index([status])
+  @@map("users")
+}
+
+model Student {
+  id              String   @id @default(uuid())
+  userId          String   @unique @map("user_id")
+  departmentId    String   @map("department_id")
+  studentIdNumber String   @unique @map("student_id_number")
+  currentSemester Int      @default(1) @map("current_semester")
+  batchYear       String   @map("batch_year")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department        Department         @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  enrollments       CourseEnrollment[]
+  attendanceRecords AttendanceRecord[]
+  tokensConsumed    QrToken[]          @relation("StudentTokensConsumed")
+
+  @@index([departmentId])
+  @@index([studentIdNumber])
+  @@map("students")
+}
+
+model Faculty {
+  id              String   @id @default(uuid())
+  userId          String   @unique @map("user_id")
+  departmentId    String   @map("department_id")
+  facultyIdNumber String   @unique @map("faculty_id_number")
+  designation     String   @default("Professor")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department        Department      @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  schedulesAssigned ClassSchedule[]
+
+  @@index([departmentId])
+  @@index([facultyIdNumber])
+  @@map("faculty")
+}
+
+model Course {
+  id           String   @id @default(uuid())
+  departmentId String   @map("department_id")
+  courseCode   String   @map("course_code")
+  courseName   String   @map("course_name")
+  description  String?
+  credits      Int      @default(3)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  department  Department         @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  enrollments CourseEnrollment[]
+  schedules   ClassSchedule[]
+
+  @@unique([departmentId, courseCode])
+  @@index([courseCode])
+  @@map("courses")
+}
+
+model CourseEnrollment {
+  id         String   @id @default(uuid())
+  courseId   String   @map("course_id")
+  studentId  String   @map("student_id")
+  status     String   @default("ACTIVE")
+  enrolledAt DateTime @default(now()) @map("enrolled_at")
+
+  course  Course  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, studentId])
+  @@index([studentId])
+  @@index([courseId])
+  @@map("course_enrollments")
+}
+
+model Classroom {
+  id           String   @id @default(uuid())
+  departmentId String   @map("department_id")
+  roomNumber   String   @map("room_number")
+  building     String
+  capacity     Int      @default(60)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  department Department      @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  schedules  ClassSchedule[]
+
+  @@map("classrooms")
+}
+
+model ClassSchedule {
+  id          String   @id @default(uuid())
+  courseId    String   @map("course_id")
+  facultyId   String   @map("faculty_id")
+  classroomId String   @map("classroom_id")
+  semesterId  String   @map("semester_id")
+  title       String
+  dayOfWeek   Int      @map("day_of_week")
+  startTime   String   @map("start_time")
+  endTime     String   @map("end_time")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  course             Course              @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  faculty            Faculty             @relation(fields: [facultyId], references: [id], onDelete: Cascade)
+  classroom          Classroom           @relation(fields: [classroomId], references: [id], onDelete: Cascade)
+  semester           Semester            @relation(fields: [semesterId], references: [id], onDelete: Cascade)
+  attendanceSessions AttendanceSession[]
+
+  @@index([courseId])
+  @@index([facultyId])
+  @@map("class_schedules")
+}
+
+model AttendanceSession {
+  id               String        @id @default(uuid())
+  scheduleId       String        @map("schedule_id")
+  createdById      String        @map("created_by_id")
+  status           SessionStatus @default(ACTIVE)
+  startedAt        DateTime      @default(now()) @map("started_at")
+  endedAt          DateTime?     @map("ended_at")
+  currentTokenId   String?       @map("current_token_id")
+  qrRefreshSeconds Int           @default(20) @map("qr_refresh_seconds")
+  notes            String?
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  schedule          ClassSchedule      @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  createdBy         User               @relation("SessionsCreated", fields: [createdById], references: [id], onDelete: Cascade)
+  qrTokens          QrToken[]
+  attendanceRecords AttendanceRecord[]
+
+  @@index([scheduleId])
+  @@index([status])
+  @@index([startedAt])
+  @@map("attendance_sessions")
+}
+
+model QrToken {
+  id                  String        @id @default(uuid())
+  sessionId           String        @map("session_id")
+  tokenHash           String        @map("token_hash")
+  token               String
+  generation          Int           @default(1)
+  status              QrTokenStatus @default(ACTIVE)
+  consumedAt          DateTime?     @map("consumed_at")
+  consumedByStudentId String?       @map("consumed_by_student_id")
+  expiresAt           DateTime      @map("expires_at")
+  createdAt           DateTime      @default(now()) @map("created_at")
+
+  session           AttendanceSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  consumedByStudent Student?           @relation("StudentTokensConsumed", fields: [consumedByStudentId], references: [id], onDelete: SetNull)
+  attendanceRecords AttendanceRecord[]
+
+  @@index([sessionId])
+  @@index([tokenHash])
+  @@index([token])
+  @@index([status])
+  @@index([expiresAt])
+  @@map("qr_tokens")
+}
+
+model AttendanceRecord {
+  id                String           @id @default(uuid())
+  sessionId         String           @map("session_id")
+  studentId         String           @map("student_id")
+  qrTokenId         String?          @map("qr_token_id")
+  status            AttendanceStatus @default(PRESENT)
+  markedAt          DateTime         @default(now()) @map("marked_at")
+  notes             String?
+  isCorrected       Boolean          @default(false) @map("is_corrected")
+  correctedByUserId String?          @map("corrected_by_user_id")
+  correctedAt       DateTime?        @map("corrected_at")
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+
+  session         AttendanceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student         Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  qrToken         QrToken?          @relation(fields: [qrTokenId], references: [id], onDelete: SetNull)
+  correctedByUser User?             @relation("RecordsCorrected", fields: [correctedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([sessionId, studentId])
+  @@index([studentId])
+  @@index([sessionId])
+  @@index([markedAt])
+  @@index([status])
+  @@map("attendance_records")
+}
+
+model AuditLog {
+  id                String   @id @default(uuid())
+  performedByUserId String?  @map("performed_by_user_id")
+  action            String
+  entityType        String   @map("entity_type")
+  entityId          String   @map("entity_id")
+  metadata          Json?
+  ipAddress         String?  @map("ip_address")
+  userAgent         String?  @map("user_agent")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  performedByUser User? @relation("UserAuditLogs", fields: [performedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([action])
+  @@index([performedByUserId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
