@@ -1,122 +1,86 @@
-# Secure University Attendance Management System - System Architecture
+# Architecture
 
-## 1. Executive Summary
+The system has three parts: an Android app, a website and one backend API with a PostgreSQL database. The app and website hold no attendance rules of their own. Both call the same API, so a class started on a laptop appears on students' phones.
 
-The **Secure University Attendance Management System** is an enterprise-grade, full-stack attendance tracking platform designed for universities to eliminate proxy attendance, time-fraud, and credential sharing. It pairs a **Flutter Mobile App** (for students and faculty/principal) and a **Next.js 14 Web Portal** (for administrators and principals) with a serverless-ready **PostgreSQL database (Neon / Vercel)** managed via **Prisma ORM**.
-
----
-
-## 2. Monorepo Structure
-
-```
-university-attendance/
-├── apps/
-│   ├── mobile/                 # Flutter & Dart mobile application (Android & iOS)
-│   └── web/                    # Next.js 14 + TypeScript full-stack web app & Route Handlers
-├── packages/
-│   └── shared-docs/            # API specifications and cross-platform shared documentation
-├── prisma/
-│   ├── schema.prisma           # Normalized Prisma relational schema
-│   ├── migrations/             # Version-controlled SQL migrations
-│   └── seed.ts                 # Database seed script for dev/test environments
-├── docs/
-│   ├── architecture.md         # End-to-end system and flow architecture
-│   ├── database.md             # Entity relationships, indexing, and transactional guarantees
-│   ├── api.md                  # RESTful API specifications (/api/v1)
-│   ├── security.md             # Threat modeling, token rotation, and security mitigations
-│   └── deployment.md           # Vercel, Neon PostgreSQL, and Flutter store deployment guide
-├── .env.example                # Canonical environment variable specification
-└── README.md                   # Repository overview and quickstart guide
+```mermaid
+flowchart LR
+  A[Android app] -->|bearer token| B[Backend API]
+  W[Browser] --> V[Website on Vercel]
+  V -->|forwards /api, session cookie| B
+  B --> D[(PostgreSQL on Neon)]
 ```
 
----
+## Parts
 
-## 3. High-Level System Architecture Diagram
+| Part | Technology | Location |
+|---|---|---|
+| App | Flutter, Riverpod, go_router, mobile_scanner, qr_flutter, geolocator | `lib/` |
+| Website | React 19, TypeScript, Vite, Astryx | `apps/portal/` |
+| Backend | Node.js, Express, TypeScript, Zod, pg | `backend/` |
+| Database | PostgreSQL on Neon | [Database](database.md) |
+
+### Backend layout
+
+| Folder in `backend/src` | Purpose |
+|---|---|
+| `routes/` | Addresses, and who may call each one |
+| `controllers/` | What each route does |
+| `services/qrService.ts` | Creating, replacing and reading QR codes |
+| `services/eligibility.ts` | Which students a class is for, and which classes count |
+| `middleware/` | Sign-in checks and request limits |
+| `db/` | `migrate.ts` updates the tables; `makeHod.ts` sets an HOD |
+
+## Taking attendance
+
+1. The professor starts attendance for a class held today. The server creates a session and its first code. When a phone starts it, the phone's position becomes the centre of the allowed area.
+2. The professor's screen shows the code and keeps asking the server for changes.
+3. A student scans the code. The server checks the request in the order below.
+4. An accepted scan uses the code up, records the student as present and creates the next code, all in one transaction.
+5. The professor ends attendance. Students in the class without a record are shown as absent.
+
+If a professor forgets to end attendance, the session is closed when they next load their classes on a later day.
+
+### Checks on each scan
 
 ```mermaid
 flowchart TD
-    subgraph Clients
-        FlutterStudent["Flutter App (Student Mode)"]
-        FlutterFaculty["Flutter App (Faculty/Principal)"]
-        WebAdmin["Next.js Web Dashboard (Admin/Principal)"]
-    end
-
-    subgraph "Next.js Edge & Serverless API (/api/v1)"
-        AuthMiddleware["Auth & Identity Middleware (Firebase Admin)"]
-        RateLimiter["Rate Limiting & Anti-Abuse"]
-        
-        subgraph Route Handlers
-            MeRoutes["/me & /me/profile"]
-            SessionRoutes["/attendance-sessions"]
-            ScanRoute["/attendance/scan (Atomic Lock)"]
-            ReportRoutes["/attendance/reports & exports"]
-            AdminRoutes["/admin (CRUD & Audit Logs)"]
-        end
-    end
-
-    subgraph "Managed PostgreSQL Database (Neon / Vercel)"
-        DB_Users[("users & profiles")]
-        DB_Schedules[("schedules & enrollments")]
-        DB_Sessions[("attendance_sessions")]
-        DB_Tokens[("qr_tokens (FOR UPDATE)")]
-        DB_Records[("attendance_records (UNIQUE)")]
-        DB_Audit[("audit_logs")]
-    end
-
-    FlutterStudent -->|Firebase ID Token + QR Scan| RateLimiter
-    FlutterFaculty -->|Bearer Token (Start/End Session)| RateLimiter
-    WebAdmin -->|Admin Dashboard Session| RateLimiter
-
-    RateLimiter --> AuthMiddleware
-    AuthMiddleware --> MeRoutes
-    AuthMiddleware --> SessionRoutes
-    AuthMiddleware --> ScanRoute
-    AuthMiddleware --> ReportRoutes
-    AuthMiddleware --> AdminRoutes
-
-    ScanRoute -->|Atomic Transaction + Row Locking| DB_Tokens
-    ScanRoute -->|Atomic Insert| DB_Records
-    ScanRoute -->|Audit Log| DB_Audit
-    SessionRoutes --> DB_Sessions
-    AdminRoutes --> DB_Users
-    AdminRoutes --> DB_Schedules
+  S[Scan received] --> C1{Code exists and<br/>session is open?}
+  C1 -->|yes| C2{Class is for<br/>this student?}
+  C2 -->|yes| C3{Not marked yet, and phone<br/>not used by another student?}
+  C3 -->|yes| C4{Close enough, if the class<br/>has a location check?}
+  C4 -->|yes| C5{Code unused<br/>and not expired?}
+  C5 -->|yes| OK[Mark present and<br/>create the next code]
+  C1 -->|no| X[Refuse. The code is not used up]
+  C2 -->|no| X
+  C3 -->|no| X
+  C4 -->|no| X
+  C5 -->|no| X
 ```
 
----
+Two students can scan the same code at the same instant. The update that uses it up works only while the code is active, so one succeeds. The other gets `QR_ALREADY_USED`, and the app tries the next code.
 
-## 4. Dynamic Single-Use QR Lifecycle State Machine
+## States
 
-To prevent attendance proxying (students taking photos or streaming QR codes to absent peers), each QR code is strictly:
-1. **Cryptographically Unique**: Generated via high-entropy cryptographic random bytes (`crypto.randomBytes(32)`).
-2. **Short-Lived**: Valid for only 15–30 seconds before expiring automatically.
-3. **Single-Use Atomically Consumed**: Once scanned by an authorized, enrolled student, the token is atomically transitioned from `ACTIVE` to `USED` inside a PostgreSQL transaction (`SELECT ... FOR UPDATE`).
-4. **Immediate Rotation**: Upon successful consumption, the backend atomically authorizes and creates the subsequent generation token (`generation: n + 1`), updating the session's active pointer.
-5. **Real-time Synchronization**: The principal's screen polls or streams the new token immediately so the next student in line can scan without delay.
+| Item | States |
+|---|---|
+| Class | `SCHEDULED` → `ATTENDANCE_OPEN` → `COMPLETED`, or `SCHEDULED` → `CANCELLED` |
+| Attendance session | `ACTIVE` → `ENDED` |
+| QR code | `ACTIVE` → `USED` or `EXPIRED` |
+| Registration | `PENDING` → `APPROVED` or `REJECTED` |
 
-```mermaid
-stateDiagram-v2
-    [*] --> CREATED: Session Started / Previous Token Consumed
-    CREATED --> ACTIVE: Server Authorizes Token with Expiration (15-30s)
-    
-    state ACTIVE {
-        [*] --> WaitingForScan
-        WaitingForScan --> ConcurrentlyRequested: Student Scans
-        ConcurrentlyRequested --> RowLocked: SELECT FOR UPDATE
-    }
+## Live updates
 
-    ACTIVE --> USED: Valid Scan by Enrolled Student (Atomic Attendance Insert)
-    ACTIVE --> EXPIRED: Clock Exceeds expires_at Without Valid Scan
-    ACTIVE --> CANCELLED: Principal Ends or Cancels Session
+The live screen uses long polling. The server holds each request for up to 8 seconds and answers as soon as the code changes. This works on serverless hosting without a permanent connection.
 
-    USED --> [*]: Next Token Generation (n + 1) Emitted
-    EXPIRED --> [*]: Token Auto-Refreshed by Principal Display
-    CANCELLED --> [*]: Session Closed
-```
+## Counting attendance
 
----
+The student app and the HOD reports share the rules in `services/eligibility.ts`:
 
-## 5. Security & Isolation Guarantees
+- A class is for one year, or one section of it, in the department that owns the subject.
+- A class counts once attendance is closed. While it is open, it counts only for students already marked.
+- Classes held before a student was approved do not count.
+- Percentage = classes attended ÷ classes counted × 100, rounded.
 
-1. **Server-Derived Identity**: The client never supplies `studentId`, `role`, or `departmentId`. The backend decrypts/verifies the Firebase ID token, resolves the user in PostgreSQL, verifies their active status, and binds the request strictly to the authentic student profile.
-2. **Zero Client Secret Exposure**: Firebase Admin Service Accounts, JWT signing keys, and PostgreSQL connection URIs exist exclusively within secure server environment variables.
-3. **Database Uniqueness Guarantee**: `attendance_records` enforces `UNIQUE(session_id, student_id)` at the engine level, guaranteeing no student can ever be double-counted.
+## Sign-in on two devices
+
+The app and the website have separate sessions, so signing in on a laptop does not sign a professor out of their phone. A new sign-in on the app ends the earlier app session, and a new sign-in on the website ends the earlier website session.

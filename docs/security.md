@@ -1,69 +1,68 @@
-# Application Security Architecture & Threat Model
+# Security and privacy
 
-## 1. Threat Modeling & Countermeasures
+Every decision is made on the server. The app and website only show the result.
 
-| Threat Vector | Attack Scenario | Implemented Defense Mechanism |
-|---|---|---|
-| **Screenshot Sharing** | Absent student has classmate take photo of QR and text it to them. | **Single-use consumption + 15-20s expiration**: The moment a student in class scans it, the token is consumed. Any photo sent out of the classroom arrives expired or consumed (`QR_ALREADY_USED`). |
-| **Simultaneous Race Condition** | Two students hit the scan endpoint at the exact same millisecond with identical token. | **PostgreSQL Row-Level Locking (`FOR UPDATE`) & Atomic Transaction**: One transaction acquires the lock and transitions status to `USED`. The second transaction observes the consumed status and fails safely with `400 QR_ALREADY_USED`. |
-| **Token Forgery** | Attacker generates arbitrary tokens attempting to spoof attendance. | **Server-side Cryptographic Entropy**: Tokens are 256-bit secure hex strings (`crypto.randomBytes(32)`). They cannot be predicted or brute-forced. |
-| **Identity Spoofing** | Student alters HTTP payload to pass a friend's `studentId`. | **Server-Derived Identity**: Client never submits `studentId`. Identity is extracted strictly by verifying the Firebase ID Token signature and resolving `users.firebase_uid` in PostgreSQL. |
-| **Brute Force & Denial of Service** | Bot script floods scan endpoint with invalid tokens. | **IP & User Rate Limiting**: Next.js route rate-limiting throttles repeated invalid attempts. Token lookups are indexed. |
-| **Database Tampering** | Unauthorized faculty member attempts to alter attendance records unobserved. | **Immutable Audit Logging**: Every manual status modification logs the operator, old value, new value, reason, and timestamp to `audit_logs`. |
+## Possible misuse and how it is handled
 
----
+| Possible misuse | Protection |
+|---|---|
+| Sending a photo of the code | A code works once and expires, by default after 20 seconds |
+| Two students using one code together | One database update can succeed; the other student needs the next code |
+| Marking a friend from the same phone | A unique rule allows one student per phone in each class |
+| Scanning from elsewhere | For classes started on a phone, distance from the professor is checked and reported mock locations are refused |
+| Guessing a code | Codes are made with a secret key (HMAC-SHA-256); the database stores only their hash |
+| Fake registrations | The HOD must approve each student |
+| Guessing passwords | An account locks for 15 minutes after 5 wrong attempts, and requests are limited |
+| Sharing one login | A new sign-in on the app ends the earlier app session |
+| An HOD opening another department | The department comes from the signed-in account, never from the request |
+| Another website acting for a signed-in user | The cookie is same-site, and changes need an extra header |
+| Marking attendance from a browser | The scan route accepts only app sessions |
 
-## 2. Server-Side Identity Verification Flow
+## Sign-in
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Student as Student Mobile App
-    participant API as Next.js API (/api/v1)
-    participant FB as Firebase Authentication
-    participant DB as Neon PostgreSQL
+- Passwords are stored as bcrypt hashes. New ones need at least 8 characters.
+- **App:** a signed token, kept in the phone's secure storage and sent as a bearer token. It lasts 7 days by default.
+- **Website:** the token is in a cookie that page scripts cannot read (`HttpOnly`, `SameSite=Strict`, and `Secure` in production). It lasts 12 hours. Changes also need the header `x-attendence-portal: 1`.
+- An app token does not work on the website, or the other way round.
+- The account is checked in the database on every request, so turning it off or signing out takes effect at once.
+- Passwords set by the HOD are temporary. They must be replaced on the website before anything else works.
+- A pending or rejected student sees the status of their request only after entering the right password.
 
-    Student->>API: POST /api/v1/attendance/scan (Bearer <ID_Token>, token)
-    API->>FB: Verify Firebase ID Token Signature & Expiry
-    FB-->>API: Verified Claims (UID, email)
-    API->>DB: Query User & Student Profile where firebase_uid = UID
-    DB-->>API: User Record (id, role: STUDENT, status: ACTIVE)
-    
-    alt User Inactive or Suspended
-        API-->>Student: 403 Account Inactive
-    else User Not Student
-        API-->>Student: 403 Forbidden Role
-    end
+## Location check
 
-    API->>DB: BEGIN TRANSACTION
-    API->>DB: SELECT * FROM qr_tokens WHERE token = $token FOR UPDATE
-    
-    alt Token Missing
-        API->>DB: ROLLBACK
-        API-->>Student: 400 INVALID_QR
-    else Token Status == 'USED'
-        API->>DB: ROLLBACK
-        API-->>Student: 400 QR_ALREADY_USED
-    else Token Expired
-        API->>DB: UPDATE qr_tokens SET status='EXPIRED'
-        API->>DB: COMMIT
-        API-->>Student: 400 QR_EXPIRED
-    end
+- The allowed distance is 100 m by default, plus the student's GPS error up to 50 m.
+- A position with an error above 100 m is refused by default.
+- The kind of session decides whether a class has this check. The app cannot ask to skip it.
 
-    API->>DB: Verify Enrollment & Prevent Duplicate Attendance
-    API->>DB: UPDATE qr_tokens SET status='USED', consumed_by=$studentId
-    API->>DB: INSERT INTO attendance_records (session_id, student_id, ...)
-    API->>DB: INSERT INTO qr_tokens (next generation)
-    API->>DB: INSERT INTO audit_logs (...)
-    API->>DB: COMMIT TRANSACTION
-    API-->>Student: 200 Attendance Confirmed (markedAt, courseName)
-```
+## Request limits
 
----
+| Request | Limit |
+|---|---|
+| Sign-in, per name and network | 10 in 15 minutes |
+| Sign-in, per network | 600 in 15 minutes |
+| Scans, per student | 120 a minute |
+| Password changes, per user | 10 in 15 minutes |
+| Registrations, per network | 400 an hour |
+| Other signed-in requests, per user | 240 a minute on most routes |
 
-## 3. Residual Risk & Limitations
+Network limits are high because a whole class often shares one campus address. The counts are kept per server instance, so the account lockout is the main protection against password guessing.
 
-While single-use QR rotation with short expiration prevents asynchronous screenshot sharing, live high-definition video streaming across low-latency connections (e.g., video calls) could potentially enable an offsite accomplice to scan before an onsite student does.
-- **University Mitigations**:
-  - Rotating the screen quickly upon scan ensures only the physically proximate student scanning first succeeds.
-  - Optional campus geofencing or Wi-Fi BSSID verification can be layered for higher-security environments.
+## Privacy
+
+- Location is read while attendance is being started or marked, not in the background at other times.
+- For a class with a location check, the database keeps the position used to mark the student, its accuracy and the distance.
+- The phone's identifier is stored only as a keyed hash.
+- Each scan log also keeps the network (IP) address.
+- HOD actions are recorded with the person, time, network address and browser.
+- API responses are marked `no-store`, so they are not cached.
+
+## Remaining risks
+
+- Classes started on a laptop have no location check. A student outside the room could scan a code shared by video call. Reports label these classes "No location check".
+- The server relies on the phone to report mock locations, so a modified phone or app could hide them.
+- GPS cannot separate neighbouring rooms.
+- A student could hand their phone and password to someone in the class.
+
+## Secrets
+
+Keep `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET` and `QR_TOKEN_SECRET` in `backend/.env` locally and in the Vercel project settings when deployed. Never commit them. Changing `JWT_SECRET` signs everyone out. It also changes the phone hashes and current codes unless `QR_TOKEN_SECRET` is set, so change it when no attendance is open.

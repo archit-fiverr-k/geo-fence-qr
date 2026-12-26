@@ -1,153 +1,68 @@
-# Database Architecture & Schema Specification
+# Database
 
-## 1. Overview
+PostgreSQL, hosted on Neon. `backend/src/db/migrate.ts` adds the columns, tables and indexes the backend needs to an existing set of base tables. It only adds or repairs, and it is safe to run again.
 
-The database uses PostgreSQL (configured for Neon serverless PostgreSQL with connection pooling via PgBouncer). Object-Relational Mapping and migrations are managed via **Prisma ORM**.
+The base tables came from earlier versions, and the repository has no script that creates exactly these tables. `backend/src/db/schema.sql` and `prisma/schema.prisma` describe older designs and do not match the live database. To set up a new database, copy the structure as shown in [Setup and deployment](deployment.md#1-database).
 
-All entity primary keys use UUIDv4 strings. University institutional identifiers (such as student registration numbers and faculty badge numbers) are indexed and stored with unique constraints independently from internal UUIDs.
-
----
-
-## 2. Entity-Relationship Model
+## Main tables
 
 ```mermaid
 erDiagram
-    UNIVERSITIES ||--o{ DEPARTMENTS : contains
-    UNIVERSITIES ||--o{ ACADEMIC_YEARS : defines
-    UNIVERSITIES ||--o{ USERS : belongs_to
-    DEPARTMENTS ||--o{ COURSES : offers
-    DEPARTMENTS ||--o{ CLASSROOMS : houses
-    DEPARTMENTS ||--o{ STUDENTS : enrolled_in
-    DEPARTMENTS ||--o{ FACULTY : employs
-    ACADEMIC_YEARS ||--o{ SEMESTERS : comprises
-    SEMESTERS ||--o{ CLASS_SCHEDULES : schedules
-    COURSES ||--o{ CLASS_SCHEDULES : holds
-    COURSES ||--o{ COURSE_ENROLLMENTS : registers
-    STUDENTS ||--o{ COURSE_ENROLLMENTS : attends
-    FACULTY ||--o{ CLASS_SCHEDULES : teaches
-    CLASS_SCHEDULES ||--o{ ATTENDANCE_SESSIONS : generates
-    ATTENDANCE_SESSIONS ||--o{ QR_TOKENS : creates
-    ATTENDANCE_SESSIONS ||--o{ ATTENDANCE_RECORDS : logs
-    STUDENTS ||--o{ ATTENDANCE_RECORDS : earns
-    USERS ||--o{ AUDIT_LOGS : performs
+  departments ||--o{ students : has
+  departments ||--o{ professors : has
+  departments ||--o{ courses : owns
+  departments ||--o{ student_registrations : receives
+  users ||--o| students : "signs in as"
+  users ||--o| professors : "signs in as"
+  professors ||--o{ lectures : teaches
+  courses ||--o{ lectures : "taught in"
+  lectures ||--o{ attendance_sessions : opens
+  attendance_sessions ||--o{ qr_tokens : issues
+  lectures ||--o{ attendance : records
+  students ||--o{ attendance : "marked in"
 ```
 
----
+| Table | Holds |
+|---|---|
+| `users` | Sign-in email, name, password hash, role, status, lockout and session versions |
+| `students` | Roll number, department, year, section, first day that counts (`attendance_from`) |
+| `professors` | Employee ID, department, and whether they are the HOD (`is_hod`) |
+| `departments`, `courses` | Departments and their subjects |
+| `course_assignments` | Which professor teaches which subject |
+| `lectures` | One class: subject, professor, date, time, room, year and section, status |
+| `attendance_sessions` | One opening of attendance, with the allowed area if there is one |
+| `qr_tokens` | Each code's hash, order number, status and expiry |
+| `attendance` | One row per student marked present, with location evidence and the phone's hashed identifier |
+| `student_registrations` | Requests waiting for the HOD, and decided ones |
+| `attendance_logs` | Attendance started, marked and ended |
+| `audit_logs` | HOD approvals, rejections, account changes and password resets |
+| `notifications` | Messages for a user. The API can read them, but nothing in the backend creates them yet |
 
-## 3. Schema Entities & Key Fields
+Absent students have no row in `attendance`. They are worked out by comparing the class list with the rows that exist.
 
-### `universities`
-- `id`: UUID (Primary Key)
-- `name`: String
-- `code`: String (Unique)
-- `domain`: String (Nullable)
-- `created_at`, `updated_at`: Timestamps
+Each accepted scan is also copied to `attendance_records`, a table from an earlier version. `enrollments` is read only for old classes that have no year set. Other tables, such as `faculty`, `semesters` and `class_schedules`, are also left over from earlier versions.
 
-### `departments`
-- `id`: UUID (Primary Key)
-- `university_id`: Foreign Key referencing `universities.id` (ON DELETE CASCADE)
-- `name`: String
-- `code`: String
-- **Constraint**: `UNIQUE(university_id, code)`
+Professors have the role `FACULTY` in `users`. An HOD is a professor with `is_hod` set, not a separate role.
 
-### `users`
-- `id`: UUID (Primary Key)
-- `university_id`: Foreign Key referencing `universities.id`
-- `firebase_uid`: String (Unique, derived from Firebase Authentication)
-- `email`: String (Unique)
-- `full_name`: String
-- `role`: Enum (`ADMINISTRATOR`, `PRINCIPAL`, `FACULTY`, `STUDENT`)
-- `status`: Enum (`ACTIVE`, `INACTIVE`, `SUSPENDED`)
-- `created_at`, `updated_at`: Timestamps
+## Rules the database enforces
 
-### `students`
-- `id`: UUID (Primary Key)
-- `user_id`: Foreign Key referencing `users.id` (Unique, 1-to-1)
-- `department_id`: Foreign Key referencing `departments.id`
-- `student_id_number`: String (Unique, institutional student ID)
-- `current_semester`: Integer
-- `batch_year`: String
+| Rule | Unique index or constraint |
+|---|---|
+| A student is marked once per class | `attendance (lecture_id, student_id)` |
+| A phone marks one student per class | `uq_attendance_lecture_device` |
+| A session has one active code | `uq_qr_tokens_one_active_per_session` |
+| A class has one active session | `uq_attendance_sessions_one_active_per_lecture` |
+| An email has one waiting registration | `uq_student_registrations_pending_email` |
+| A roll number has one waiting registration | `uq_student_registrations_pending_roll` |
 
-### `faculty`
-- `id`: UUID (Primary Key)
-- `user_id`: Foreign Key referencing `users.id` (Unique, 1-to-1)
-- `department_id`: Foreign Key referencing `departments.id`
-- `faculty_id_number`: String (Unique, institutional faculty ID)
-- `designation`: String
+These hold even if two requests arrive at the same instant or the program has a mistake.
 
-### `courses` & `course_enrollments`
-- `courses.id`: UUID (Primary Key)
-- `courses.course_code`: String
-- `course_enrollments.course_id`: Foreign Key referencing `courses.id`
-- `course_enrollments.student_id`: Foreign Key referencing `students.id`
-- **Constraint**: `UNIQUE(course_id, student_id)`
+## Transactions
 
-### `class_schedules`
-- `id`: UUID (Primary Key)
-- `course_id`, `faculty_id`, `classroom_id`, `semester_id`: Foreign Keys
-- `day_of_week`: Integer (1 = Monday, 7 = Sunday)
-- `start_time`: String ("HH:MM")
-- `end_time`: String ("HH:MM")
+- **Scan:** using up the code, adding the attendance row and creating the next code happen together. If any step fails, the code stays usable.
+- **Replacing a code:** the session row is locked, so only one new code is created.
+- **Approval:** the registration is locked while the user and student are created, so approving twice makes one student.
 
-### `attendance_sessions`
-- `id`: UUID (Primary Key)
-- `schedule_id`: Foreign Key referencing `class_schedules.id`
-- `created_by_id`: Foreign Key referencing `users.id`
-- `status`: Enum (`ACTIVE`, `ENDED`, `CANCELLED`)
-- `started_at`: Authoritative server timestamp
-- `ended_at`: Timestamp (Nullable)
-- `current_token_id`: UUID (Nullable)
-- `qr_refresh_seconds`: Integer (Default 20)
+## Dates and times
 
-### `qr_tokens`
-- `id`: UUID (Primary Key)
-- `session_id`: Foreign Key referencing `attendance_sessions.id`
-- `token_hash`: SHA-256 hash of the generated token
-- `token`: Cryptographically generated token payload
-- `generation`: Integer sequence (1, 2, 3...)
-- `status`: Enum (`ACTIVE`, `USED`, `EXPIRED`)
-- `consumed_at`: Timestamp (Nullable)
-- `consumed_by_student_id`: Foreign Key referencing `students.id` (Nullable)
-- `expires_at`: Timestamp
-
-### `attendance_records`
-- `id`: UUID (Primary Key)
-- `session_id`: Foreign Key referencing `attendance_sessions.id`
-- `student_id`: Foreign Key referencing `students.id`
-- `qr_token_id`: Foreign Key referencing `qr_tokens.id`
-- `status`: Enum (`PRESENT`, `ABSENT`, `EXCUSED`)
-- `marked_at`: Authoritative server timestamp
-- `is_corrected`: Boolean (Default false)
-- `corrected_by_user_id`: Foreign Key referencing `users.id`
-- `corrected_at`: Timestamp
-- **Constraint**: `UNIQUE(session_id, student_id)` — strictly prevents double-counting.
-
-### `audit_logs`
-- `id`: UUID (Primary Key)
-- `performed_by_user_id`: Foreign Key referencing `users.id`
-- `action`: String (e.g., `SESSION_STARTED`, `ATTENDANCE_MARKED`, `ATTENDANCE_CORRECTED`)
-- `entity_type`: String (`AttendanceSession`, `AttendanceRecord`, `User`)
-- `entity_id`: String
-- `metadata`: JSONB
-- `ip_address`: String
-- `user_agent`: String
-- `created_at`: Timestamp
-
----
-
-## 4. Concurrency & Transactional Invariants
-
-When `POST /api/v1/attendance/scan` executes:
-1. An atomic PostgreSQL transaction begins (`prisma.$transaction`).
-2. The active QR token row is locked with `FOR UPDATE` or updated conditionally:
-   ```sql
-   UPDATE qr_tokens 
-   SET status = 'USED', consumed_at = NOW(), consumed_by_student_id = $1 
-   WHERE id = $2 AND status = 'ACTIVE' AND expires_at > NOW() 
-   RETURNING id;
-   ```
-3. If zero rows are updated, the transaction aborts with `QR_ALREADY_USED` or `QR_EXPIRED`.
-4. The attendance record is inserted into `attendance_records`. If a duplicate exists, the database unique constraint raises an error and the transaction is automatically rolled back.
-5. The subsequent generation QR token is generated and persisted.
-6. The audit log entry is written.
-7. The transaction commits atomically.
+`APP_TIMEZONE` decides which classes are today. The default is `Asia/Kolkata`.

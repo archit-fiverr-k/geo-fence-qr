@@ -1,211 +1,181 @@
-# RESTful API Specification (/api/v1)
+# API
 
-All endpoints accept and return `application/json` unless otherwise specified.
-Authentication is enforced via Bearer tokens in the HTTP `Authorization` header:
-`Authorization: Bearer <firebase_id_token>`
+Base address: `https://backend-eta-black-10.vercel.app/api`, or `http://localhost:5000/api` locally. Requests and responses are JSON. The routes are defined in `backend/src/routes/`.
 
----
+## Sign-in
 
-## 1. Authentication & Profile Endpoints
+| Client | How the session is sent |
+|---|---|
+| App | `Authorization: Bearer <token>`, with the token from `POST /auth/login` |
+| Website | The `att_session` cookie set by `POST /auth/web/login`. Requests other than GET, sign-in included, also need the header `x-attendence-portal: 1` |
 
-### `GET /api/v1/me`
-Retrieves current authenticated user's base identity, role, and university affiliation.
-- **Headers**: `Authorization: Bearer <token>`
-- **Response 200**:
-  ```json
-  {
-    "success": true,
-    "user": {
-      "id": "uuid",
-      "email": "user@university.edu",
-      "fullName": "Prof. Alan Turing",
-      "role": "FACULTY",
-      "status": "ACTIVE",
-      "university": {
-        "id": "uuid",
-        "name": "State University",
-        "code": "SU"
-      }
-    }
-  }
-  ```
+## Responses
 
-### `GET /api/v1/me/profile`
-Retrieves detailed profile based on role (includes student registration details or faculty department assignments).
-- **Headers**: `Authorization: Bearer <token>`
-- **Response 200**:
-  ```json
-  {
-    "success": true,
-    "role": "STUDENT",
-    "profile": {
-      "studentIdNumber": "CS-2024-042",
-      "currentSemester": 3,
-      "batchYear": "2024",
-      "department": { "id": "uuid", "name": "Computer Science", "code": "CS" },
-      "enrollments": [
-        { "courseId": "uuid", "courseCode": "CS201", "courseName": "Data Structures" }
-      ]
-    }
-  }
-  ```
+Successful responses contain `"success": true`, except `GET /health`. Errors look like this:
 
----
+```json
+{
+  "success": false,
+  "error_code": "QR_EXPIRED",
+  "message": "This code has expired. Keep the camera on the screen for the new one."
+}
+```
 
-## 2. Principal & Faculty Session Endpoints
+## Accounts
 
-### `POST /api/v1/attendance-sessions`
-Starts a new attendance session for an authorized scheduled class.
-- **Roles**: `PRINCIPAL`, `FACULTY` (if assigned to course)
-- **Request Body**:
-  ```json
-  {
-    "scheduleId": "uuid",
-    "qrRefreshSeconds": 20,
-    "notes": "Mid-term lecture session"
-  }
-  ```
-- **Response 201**:
-  ```json
-  {
-    "success": true,
-    "session": {
-      "id": "uuid",
-      "scheduleId": "uuid",
-      "courseName": "Data Structures",
-      "courseCode": "CS201",
-      "status": "ACTIVE",
-      "startedAt": "2026-10-25T10:00:00.000Z",
-      "qrRefreshSeconds": 20
-    },
-    "currentQr": {
-      "id": "uuid",
-      "token": "a4f89b...",
-      "generation": 1,
-      "expiresAt": "2026-10-25T10:00:20.000Z",
-      "expiresInSeconds": 20
-    }
-  }
-  ```
+| Route | Who | Purpose |
+|---|---|---|
+| `GET /health` | Anyone | Check the API and database |
+| `POST /auth/login` | Anyone | Sign in to the app |
+| `POST /auth/web/login` | Anyone | Sign in to the website |
+| `GET /auth/me` | Signed in | Own profile |
+| `POST /auth/logout` | Signed in | End this kind of session |
+| `POST /auth/change-password` | Signed in | Send `currentPassword` and `newPassword`. Ends all other sessions |
 
-### `GET /api/v1/attendance-sessions/:id`
-Retrieves real-time session state, active QR code token, present student count, total enrolled count, and recent check-ins.
-- **Response 200**:
-  ```json
-  {
-    "success": true,
-    "session": {
-      "id": "uuid",
-      "status": "ACTIVE",
-      "courseName": "Data Structures",
-      "totalEnrolled": 45,
-      "presentCount": 38,
-      "remainingCount": 7,
-      "currentQr": {
-        "id": "uuid",
-        "token": "b7e21a...",
-        "generation": 39,
-        "expiresAt": "2026-10-25T10:14:40.000Z",
-        "expiresInSeconds": 14
-      },
-      "recentCheckIns": [
-        {
-          "studentName": "Grace Hopper",
-          "studentIdNumber": "CS-2024-001",
-          "markedAt": "2026-10-25T10:14:26.000Z"
-        }
-      ]
-    }
-  }
-  ```
+Both sign-in routes take:
 
-### `POST /api/v1/attendance-sessions/:id/qr`
-Manually requests rotation or refresh for an expired QR token.
-- **Response 200**:
-  ```json
-  {
-    "success": true,
-    "currentQr": {
-      "id": "uuid",
-      "token": "c8d19f...",
-      "generation": 40,
-      "expiresAt": "2026-10-25T10:15:00.000Z",
-      "expiresInSeconds": 20
-    }
-  }
-  ```
+```json
+{ "identifier": "email, roll number or employee ID", "password": "..." }
+```
 
-### `POST /api/v1/attendance-sessions/:id/end`
-Closes the session. Marks session status as `ENDED`.
-- **Response 200**:
-  ```json
-  {
-    "success": true,
-    "message": "Attendance session successfully ended.",
-    "summary": {
-      "totalEnrolled": 45,
-      "presentCount": 42,
-      "attendancePercentage": 93.3
-    }
-  }
-  ```
+## Registration
 
----
+| Route | Who | Purpose |
+|---|---|---|
+| `GET /registrations/options` | Anyone | Departments open for registration, and year names |
+| `POST /registrations` | Anyone | Send a registration |
 
-## 3. Student Attendance Endpoints
+```json
+{
+  "fullName": "Sample Student",
+  "rollNumber": "CSE-101",
+  "email": "student@example.edu",
+  "departmentId": "<id from /registrations/options>",
+  "year": "1st Year",
+  "section": "A",
+  "password": "at least 8 characters"
+}
+```
 
-### `POST /api/v1/attendance/scan`
-Atomically redeems single-use QR token and marks attendance for the authenticated student.
-- **Role**: `STUDENT`
-- **Request Body**:
-  ```json
-  {
-    "token": "b7e21a..."
-  }
-  ```
-- **Response 200 (Success)**:
-  ```json
-  {
-    "success": true,
-    "attendanceId": "uuid",
-    "courseName": "Data Structures",
-    "courseCode": "CS201",
-    "studentName": "Grace Hopper",
-    "markedAt": "2026-10-25T10:14:26.000Z",
-    "status": "PRESENT"
-  }
-  ```
-- **Error Responses**:
-  - `400 QR_EXPIRED`: The QR code has expired. Scan the currently displayed code.
-  - `400 QR_ALREADY_USED`: The token was consumed by another student.
-  - `400 ALREADY_MARKED`: You have already recorded attendance for this class.
-  - `403 NOT_ENROLLED`: Student is not enrolled in this course.
-  - `400 SESSION_CLOSED`: Session is no longer active.
+`year` is `1st Year`, `2nd Year`, `3rd Year` or `4th Year`.
 
-### `GET /api/v1/attendance/me`
-Retrieves past attendance history with course names, dates, and status.
+## Student
 
-### `GET /api/v1/attendance/me/summary`
-Retrieves overall and course-wise percentage calculations.
-- **Formula**: `(Present Sessions / Total Eligible Completed Sessions) * 100`
+| Route | Purpose |
+|---|---|
+| `GET /student/dashboard` | Profile, overall percentage, and classes from today to 7 days ahead |
+| `GET /student/attendance/history` | Counted classes, newest first, up to 500 |
+| `GET /student/attendance/summary` | Percentage by subject |
+| `POST /attendance/scan` | Mark attendance. App only |
 
----
+Scan request. The location fields are needed only when the class has a location check:
 
-## 4. Administrative & Reporting Endpoints
+```json
+{
+  "token": "attendance://scan?token=...",
+  "deviceId": "a:0123456789abcdef",
+  "latitude": 18.5204,
+  "longitude": 73.8567,
+  "accuracy": 12,
+  "isMocked": false
+}
+```
 
-### `GET /api/v1/admin/reports/attendance`
-Retrieves institutional attendance records filtered by department, course, or date range.
-- **Query Params**: `departmentId`, `courseId`, `startDate`, `endDate`, `format` (`json` or `csv`)
-- **Headers**: Admin or authorized Faculty credentials.
+Scan response:
 
-### `POST /api/v1/admin/attendance/correction`
-Audited manual correction of attendance record (e.g., student excused by dean).
-- **Request Body**:
-  ```json
-  {
-    "recordId": "uuid",
-    "newStatus": "EXCUSED",
-    "reason": "Official medical certificate verified by campus clinic"
-  }
-  ```
-- **Auditing**: Logged to `audit_logs` with editor user ID, old status, new status, and timestamp.
+```json
+{
+  "success": true,
+  "attendance_id": "...",
+  "course_name": "...",
+  "course_code": "...",
+  "student_name": "...",
+  "marked_at": "2026-12-26T05:30:00.000Z"
+}
+```
+
+## Professor
+
+An HOD can use these routes too.
+
+| Route | Purpose |
+|---|---|
+| `GET /professor/dashboard` | Classes from 7 days ago to 14 days ahead |
+| `GET /professor/courses` | Subjects, assigned ones first |
+| `GET /professor/years?courseId=` | Years and sections with student counts |
+| `POST /professor/classes` | Schedule a class |
+| `POST /professor/classes/:id/cancel` | Cancel a class that has not started |
+| `GET /professor/classes/:id/attendance` | Class list with present and absent students |
+| `POST /attendance/session/start` | Open attendance, or continue an open session |
+| `GET /attendance/session/:id/live?since=&wait=1` | Current code, count and names. With `wait=1`, waits up to 8 seconds for the code to change from `since` |
+| `POST /attendance/session/rotate` | Replace the code now. Send `sessionId` |
+| `POST /attendance/session/end` | Close attendance. Send `sessionId` |
+
+Schedule request. Leave out `targetSection` for the whole year. The date can be up to 180 days ahead:
+
+```json
+{
+  "courseId": "...",
+  "targetYear": "1st Year",
+  "targetSection": "A",
+  "classDate": "2026-12-28",
+  "startTime": "10:00",
+  "endTime": "11:00",
+  "classroom": "Lab 3"
+}
+```
+
+To start attendance, the website sends `lectureId`. The app also sends `latitude`, `longitude`, `accuracy` and `isMocked`, and may send `radiusM` from 20 to 1000.
+
+## HOD
+
+All of these are limited to the HOD's own department.
+
+| Route | Purpose |
+|---|---|
+| `GET /hod/summary` | Department name and number of waiting registrations |
+| `GET /hod/registrations?status=` | `PENDING` (default) or `REJECTED` |
+| `POST /hod/registrations/approve` | Send `ids`, up to 200 |
+| `POST /hod/registrations/reject` | Send `ids` and `reason` |
+| `GET /hod/students` | Students in the department |
+| `POST /hod/students/:id` | Send `fullName`, `rollNumber`, `year`, `section`, `active` |
+| `POST /hod/students/:id/reset-password` | Returns `temporaryPassword` once |
+| `GET /hod/professors` | Professors in the department |
+| `POST /hod/professors` | Send `fullName`, `email`, `employeeId`. Returns `temporaryPassword` once |
+| `POST /hod/professors/:id` | Send `fullName`, `employeeId`, `active` |
+| `POST /hod/professors/:id/reset-password` | Returns `temporaryPassword` once |
+| `POST /hod/professors/:id/subjects` | Send `courseIds`, the full list for this department |
+| `GET /hod/courses` | Subjects in the department |
+| `GET /hod/report` | Attendance by student, subject, section and class. Optional filters: `from`, `to`, `year`, `section`, `courseId` |
+
+## Notifications
+
+`GET /notifications`, `POST /notifications/:id/read` and `POST /notifications/read-all` work for any signed-in user. Nothing in the backend creates notifications yet.
+
+## Common errors
+
+| Code | Status | Meaning |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | A value is missing or wrong |
+| `INVALID_QR` | 400 | Not an attendance code |
+| `ATTENDANCE_ENDED` | 400 or 409 | The professor closed attendance |
+| `LOCATION_REQUIRED` | 400 | This class has a location check |
+| `LOCATION_INACCURATE` | 400 | The GPS signal is too weak |
+| `AUTH_REQUIRED`, `TOKEN_INVALID`, `SESSION_REVOKED` | 401 | Sign in again |
+| `INVALID_CREDENTIALS` | 401 | Wrong sign-in name or password |
+| `REGISTRATION_PENDING`, `REGISTRATION_REJECTED` | 403 | The student has no account yet |
+| `PASSWORD_CHANGE_REQUIRED` | 403 | Replace the temporary password on the website |
+| `NOT_ENROLLED` | 403 | The class is for other students |
+| `OUTSIDE_GEOFENCE` | 403 | Too far from the professor |
+| `MOCK_LOCATION` | 403 | A fake location was reported |
+| `APP_ONLY` | 403 | Use the app for this |
+| `CSRF_REJECTED` | 403 | The website header is missing |
+| `FORBIDDEN` | 403 | The account may not do this |
+| `QR_ALREADY_USED`, `QR_EXPIRED` | 409 | Scan the next code |
+| `ALREADY_MARKED` | 409 | Attendance is already recorded |
+| `DEVICE_ALREADY_USED` | 409 | This phone marked another student |
+| `SCHEDULE_CONFLICT`, `BATCH_CONFLICT` | 409 | The professor or the students already have a class then |
+| `ALREADY_REGISTERED` | 409 | The email, roll number or employee ID is in use |
+| `APP_UPDATE_REQUIRED` | 426 | Install the latest app |
+| `ACCOUNT_LOCKED` | 429 | Too many wrong passwords |
+| `RATE_LIMIT_EXCEEDED`, `AUTH_RATE_LIMIT_EXCEEDED`, `SCAN_RATE_LIMIT_EXCEEDED` | 429 | Too many requests |
