@@ -5,19 +5,27 @@ import '../../features/auth/domain/user_model.dart';
 import '../../features/auth/presentation/providers/auth_provider.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/student/presentation/screens/student_dashboard_screen.dart';
-import '../../features/student/presentation/screens/student_history_screen.dart';
 import '../../features/student/presentation/qr_scanner/qr_scanner_screen.dart';
 import '../../features/professor/presentation/screens/professor_dashboard_screen.dart';
 import '../../features/professor/presentation/screens/schedule_class_screen.dart';
 import '../../features/professor/presentation/screens/attendance_review_screen.dart';
+import '../../features/professor/presentation/screens/class_register_screen.dart';
+import '../../features/permissions/permission_list.dart';
+import '../../features/permissions/permissions_screen.dart';
 
+// One router for the app's lifetime. Rebuilding it on every auth change would
+// reset the open screen (e.g. wipe the sign-in form after a failed attempt).
 final appRouterProvider = Provider<GoRouter>((ref) {
-  final authState = ref.watch(authNotifierProvider);
-
   return GoRouter(
     initialLocation: '/login',
     refreshListenable: _AuthStateListenable(ref),
     redirect: (context, state) {
+      // First launch: explain and request permissions before anything else.
+      final onIntro = state.matchedLocation == '/permissions';
+      if (!ref.read(permissionsIntroDoneProvider)) return onIntro ? null : '/permissions';
+      if (onIntro) return '/login';
+
+      final authState = ref.read(authNotifierProvider);
       final isLoggingIn = state.matchedLocation == '/login';
 
       if (!authState.isAuthenticated) {
@@ -55,6 +63,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     },
     routes: [
       GoRoute(
+        path: '/permissions',
+        builder: (context, state) => const PermissionsScreen(),
+      ),
+      GoRoute(
         path: '/login',
         builder: (context, state) => const LoginScreen(),
       ),
@@ -65,7 +77,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/student/history',
-        builder: (context, state) => const StudentHistoryScreen(),
+        builder: (context, state) => const StudentDashboardScreen(initialTab: 1),
       ),
       GoRoute(
         path: '/student/scan',
@@ -87,12 +99,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return AttendanceReviewScreen(lectureId: lectureId);
         },
       ),
+      GoRoute(
+        path: '/professor/register/:lectureId',
+        builder: (context, state) => ClassRegisterScreen(lectureId: state.pathParameters['lectureId']!),
+      ),
     ],
   );
 });
 
 class _AuthStateListenable extends ChangeNotifier {
   _AuthStateListenable(Ref ref) {
-    ref.listen(authNotifierProvider, (_, __) => notifyListeners());
+    // Re-run redirects only when someone signs in or out, not on loading/error changes.
+    ref.listen(authNotifierProvider.select((s) => s.user?.id), (_, __) => notifyListeners());
+    ref.listen(permissionsIntroDoneProvider, (_, __) => notifyListeners());
   }
 }

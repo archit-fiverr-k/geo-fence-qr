@@ -28,6 +28,8 @@ dependencies:
   supabase_flutter: ^2.18.0
   qr_flutter: ^4.1.0
   mobile_scanner: ^7.4.2
+  wakelock_plus: ^1.5.2
+  url_launcher: ^6.3.0
 
 dev_dependencies:
   flutter_test:
@@ -39,3 +41,8 @@ flutter:
   assets:
     - assets/images/
     - assets/icons/
+    - assets/fonts/Figtree-OFL.txt
+  fonts:
+    - family: Figtree
+      fonts:
+        - asset: assets/fonts/Figtree.ttf

@@ -1,26 +1,27 @@
 import { Router } from 'express';
 import {
-  startAttendanceSession,
-  scanAttendanceQr,
   endAttendanceSession,
   getLiveSession,
+  rotateQrToken,
+  scanAttendanceQr,
+  startAttendanceSession,
 } from '../controllers/attendanceController';
-import { authenticateToken, requireRole } from '../middleware/auth';
+import { authenticateToken, requireApp, requireRole } from '../middleware/auth';
+import { scanUserLimiter, userLimiter } from '../middleware/rateLimit';
+import { asyncHandler } from '../utils/http';
 
 const router = Router();
 
 router.use(authenticateToken);
 
-// Professor: Start attendance session & generate first QR
-router.post('/session/start', requireRole('PROFESSOR'), startAttendanceSession);
+// Student: scan a single-use QR code
+router.post('/scan', requireRole('STUDENT'), requireApp, scanUserLimiter, asyncHandler(scanAttendanceQr));
 
-// Student: Scan and consume dynamic single-use QR token
-router.post('/scan', requireRole('STUDENT'), scanAttendanceQr);
-
-// Professor: End attendance session and invalidate active QR
-router.post('/session/end', requireRole('PROFESSOR'), endAttendanceSession);
-
-// Professor: Get live session status, active QR, and attendees
-router.get('/session/:id/live', requireRole('PROFESSOR'), getLiveSession);
+// Professor: session lifecycle
+router.post('/session/start', requireRole('PROFESSOR'), userLimiter, asyncHandler(startAttendanceSession));
+router.post('/session/rotate', requireRole('PROFESSOR'), userLimiter, asyncHandler(rotateQrToken));
+router.post('/session/end', requireRole('PROFESSOR'), userLimiter, asyncHandler(endAttendanceSession));
+// Long-poll used by the professor's live screen (about one request per scan).
+router.get('/session/:id/live', requireRole('PROFESSOR'), asyncHandler(getLiveSession));
 
 export default router;

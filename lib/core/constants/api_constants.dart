@@ -1,20 +1,18 @@
-import 'package:flutter/foundation.dart';
-
 class ApiConstants {
   ApiConstants._();
 
-  // In production or emulator:
-  // Android Emulator uses 10.0.2.2 to access host localhost
-  // iOS Simulator or Web uses localhost
+  // Production Vercel URL with support for build/runtime override via:
+  // flutter run --dart-define=API_BASE_URL=http://localhost:5000/api
   static String get baseUrl {
-    if (kIsWeb) return 'http://localhost:5000/api';
-    switch (defaultTargetPlatform) {
-      case TargetPlatform.android:
-        return 'http://10.0.2.2:5000/api';
-      default:
-        return 'http://localhost:5000/api';
+    const customUrl = String.fromEnvironment('API_BASE_URL');
+    if (customUrl.isNotEmpty) {
+      return customUrl;
     }
+    return 'https://backend-eta-black-10.vercel.app/api';
   }
+
+  /// Website where students register. Set when building: --dart-define=PORTAL_URL=https://…
+  static const String portalUrl = String.fromEnvironment('PORTAL_URL');
 
   // Auth endpoints
   static const String login = '/auth/login';
@@ -28,6 +26,8 @@ class ApiConstants {
 
   // Professor endpoints
   static const String professorDashboard = '/professor/dashboard';
+  static const String professorCourses = '/professor/courses';
+  static const String professorYears = '/professor/years';
   static const String scheduleClass = '/professor/classes';
   static String cancelClass(String id) => '/professor/classes/$id/cancel';
   static String classAttendance(String id) => '/professor/classes/$id/attendance';
@@ -35,7 +35,9 @@ class ApiConstants {
   // Attendance QR endpoints
   static const String startAttendanceSession = '/attendance/session/start';
   static const String scanAttendanceQr = '/attendance/scan';
+  static const String submitAttendance = '/attendance/scan';
   static const String endAttendanceSession = '/attendance/session/end';
+  static const String rotateQr = '/attendance/session/rotate';
   static String liveSession(String id) => '/attendance/session/$id/live';
 
   // Notifications endpoints

@@ -1,47 +1,44 @@
-import 'package:flutter/foundation.dart';
-
 class ApiConstants {
   ApiConstants._();
 
-  // Next.js API default base URL:
-  // Can be overridden at build/run time via:
-  // flutter run --dart-define=API_BASE_URL=https://<your-app>.vercel.app/api/v1
+  // Production Vercel URL with support for build/runtime override via:
+  // flutter run --dart-define=API_BASE_URL=http://localhost:5000/api
   static String get baseUrl {
     const customUrl = String.fromEnvironment('API_BASE_URL');
     if (customUrl.isNotEmpty) {
       return customUrl;
     }
-    if (kIsWeb) return 'http://localhost:3000/api/v1';
-    switch (defaultTargetPlatform) {
-      case TargetPlatform.android:
-        return 'http://10.0.2.2:3000/api/v1';
-      default:
-        return 'http://localhost:3000/api/v1';
-    }
+    return 'https://backend-eta-black-10.vercel.app/api';
   }
 
-  // Auth & Identity endpoints
+  // Auth endpoints
   static const String login = '/auth/login';
-  static const String me = '/me';
-  static const String profile = '/me/profile';
+  static const String me = '/auth/me';
   static const String logout = '/auth/logout';
 
-  // Student Attendance endpoints
+  // Student endpoints
+  static const String studentDashboard = '/student/dashboard';
+  static const String studentHistory = '/student/attendance/history';
+  static const String studentSummary = '/student/attendance/summary';
+
+  // Professor endpoints
+  static const String professorDashboard = '/professor/dashboard';
+  static const String professorCourses = '/professor/courses';
+  static const String professorYears = '/professor/years';
+  static const String scheduleClass = '/professor/classes';
+  static String cancelClass(String id) => '/professor/classes/$id/cancel';
+  static String classAttendance(String id) => '/professor/classes/$id/attendance';
+
+  // Attendance QR endpoints
+  static const String startAttendanceSession = '/attendance/session/start';
   static const String scanAttendanceQr = '/attendance/scan';
-  static const String studentHistory = '/attendance/me';
-  static const String studentSummary = '/attendance/me/summary';
+  static const String submitAttendance = '/attendance/scan';
+  static const String endAttendanceSession = '/attendance/session/end';
+  static const String rotateQr = '/attendance/session/rotate';
+  static String liveSession(String id) => '/attendance/session/$id/live';
 
-  // Principal / Faculty Sessions endpoints
-  static const String startAttendanceSession = '/attendance-sessions';
-  static String sessionDetails(String id) => '/attendance-sessions/$id';
-  static String rotateQr(String id) => '/attendance-sessions/$id/qr';
-  static String endAttendanceSession(String id) => '/attendance-sessions/$id/end';
-  static String cancelAttendanceSession(String id) => '/attendance-sessions/$id/cancel';
-  static String sessionRecords(String id) => '/attendance-sessions/$id/records';
-
-  // Administration endpoints
-  static const String reports = '/admin/reports/attendance';
-  static const String correction = '/admin/attendance/correction';
-  static const String schedules = '/admin/schedules';
-  static const String courses = '/admin/courses';
+  // Notifications endpoints
+  static const String notifications = '/notifications';
+  static String readNotification(String id) => '/notifications/$id/read';
+  static const String readAllNotifications = '/notifications/read-all';
 }

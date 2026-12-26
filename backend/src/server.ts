@@ -1,15 +1,6 @@
-import dotenv from 'dotenv';
+import { env } from './config/env';
 import { createApp } from './app';
 
-dotenv.config();
-
-const PORT = process.env.PORT || 5000;
-const app = createApp();
-
-app.listen(PORT, () => {
-  console.log(`========================================================`);
-  console.log(`🚀 Smart Geofence Attendance API Server running`);
-  console.log(`📡 URL: http://localhost:${PORT}`);
-  console.log(`🩺 Health: http://localhost:${PORT}/api/health`);
-  console.log(`========================================================`);
+createApp().listen(env.port, () => {
+  console.log(`Attendance API listening on http://localhost:${env.port} (health: /api/health)`);
 });

@@ -1,143 +1,43 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'app_colors.dart';
 
-class AppTextStyles {
-  AppTextStyles._();
+/// Type scale on the platform font (Roboto on Android, SF on iOS). No web
+/// fonts: the app must render instantly on a weak campus connection.
+class AppText {
+  AppText._();
 
-  static TextStyle get displayLarge => GoogleFonts.plusJakartaSans(
-        fontSize: 32,
-        fontWeight: FontWeight.w800,
-        color: AppColors.textPrimary,
-        letterSpacing: -0.8,
-        height: 1.2,
-      );
+  static const _tabular = [FontFeature.tabularFigures()];
 
-  static TextStyle get displayMedium => GoogleFonts.plusJakartaSans(
-        fontSize: 26,
-        fontWeight: FontWeight.w700,
-        color: AppColors.textPrimary,
-        letterSpacing: -0.5,
-        height: 1.25,
-      );
+  static const TextStyle pageTitle = TextStyle(
+    fontSize: 24, height: 1.25, fontWeight: FontWeight.w600, color: AppColors.ink, letterSpacing: -0.2,
+  );
+  static const TextStyle title = TextStyle(
+    fontSize: 18, height: 1.3, fontWeight: FontWeight.w600, color: AppColors.ink,
+  );
+  static const TextStyle heading = TextStyle(
+    fontSize: 16, height: 1.35, fontWeight: FontWeight.w600, color: AppColors.ink,
+  );
+  static const TextStyle body = TextStyle(
+    fontSize: 15, height: 1.45, fontWeight: FontWeight.w400, color: AppColors.ink,
+  );
+  static const TextStyle bodyMuted = TextStyle(
+    fontSize: 14, height: 1.45, fontWeight: FontWeight.w400, color: AppColors.inkMuted,
+  );
+  static const TextStyle label = TextStyle(
+    fontSize: 13, height: 1.35, fontWeight: FontWeight.w500, color: AppColors.inkMuted,
+  );
+  static const TextStyle small = TextStyle(
+    fontSize: 12, height: 1.35, fontWeight: FontWeight.w500, color: AppColors.inkFaint,
+  );
+  static const TextStyle sectionLabel = TextStyle(
+    fontSize: 13, height: 1.3, fontWeight: FontWeight.w600, color: AppColors.inkMuted,
+  );
 
-  static TextStyle get displaySmall => GoogleFonts.plusJakartaSans(
-        fontSize: 22,
-        fontWeight: FontWeight.w700,
-        color: AppColors.textPrimary,
-        letterSpacing: -0.3,
-        height: 1.3,
-      );
-
-  static TextStyle get headlineLarge => GoogleFonts.plusJakartaSans(
-        fontSize: 20,
-        fontWeight: FontWeight.w700,
-        color: AppColors.textPrimary,
-        letterSpacing: -0.2,
-        height: 1.3,
-      );
-
-  static TextStyle get headlineMedium => GoogleFonts.plusJakartaSans(
-        fontSize: 18,
-        fontWeight: FontWeight.w600,
-        color: AppColors.textPrimary,
-        height: 1.35,
-      );
-
-  static TextStyle get headlineSmall => GoogleFonts.plusJakartaSans(
-        fontSize: 16,
-        fontWeight: FontWeight.w600,
-        color: AppColors.textPrimary,
-        height: 1.4,
-      );
-
-  static TextStyle get titleLarge => GoogleFonts.plusJakartaSans(
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-        color: AppColors.textPrimary,
-        height: 1.4,
-      );
-
-  static TextStyle get titleMedium => GoogleFonts.plusJakartaSans(
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-        color: AppColors.textPrimary,
-        height: 1.45,
-      );
-
-  static TextStyle get titleSmall => GoogleFonts.plusJakartaSans(
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-        color: AppColors.textPrimary,
-        height: 1.4,
-      );
-
-  static TextStyle get bodyLarge => GoogleFonts.plusJakartaSans(
-        fontSize: 15,
-        fontWeight: FontWeight.w400,
-        color: AppColors.textPrimary,
-        height: 1.5,
-      );
-
-  static TextStyle get bodyMedium => GoogleFonts.plusJakartaSans(
-        fontSize: 14,
-        fontWeight: FontWeight.w400,
-        color: AppColors.textSecondary,
-        height: 1.5,
-      );
-
-  static TextStyle get bodySmall => GoogleFonts.plusJakartaSans(
-        fontSize: 13,
-        fontWeight: FontWeight.w400,
-        color: AppColors.textSecondary,
-        height: 1.5,
-      );
-
-  static TextStyle get caption => GoogleFonts.plusJakartaSans(
-        fontSize: 12,
-        fontWeight: FontWeight.w500,
-        color: AppColors.textTertiary,
-        height: 1.4,
-      );
-
-  static TextStyle get labelLarge => GoogleFonts.plusJakartaSans(
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-        color: AppColors.textPrimary,
-        height: 1.4,
-      );
-
-  static TextStyle get labelMedium => GoogleFonts.plusJakartaSans(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        color: AppColors.textPrimary,
-        height: 1.4,
-      );
-
-  static TextStyle get statNumber => GoogleFonts.plusJakartaSans(
-        fontSize: 28,
-        fontWeight: FontWeight.w800,
-        color: AppColors.textPrimary,
-        letterSpacing: -0.5,
-      );
-
-  static TextStyle get labelSmall => GoogleFonts.plusJakartaSans(
-        fontSize: 11,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 0.8,
-        color: AppColors.textPrimary,
-      );
-
-  static TextStyle get buttonText => GoogleFonts.plusJakartaSans(
-        fontSize: 15,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 0.3,
-      );
-
-  static TextStyle get overline => GoogleFonts.plusJakartaSans(
-        fontSize: 11,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 1.2,
-        color: AppColors.textTertiary,
-      );
+  /// Times, counts and roll numbers line up in columns.
+  static const TextStyle mono = TextStyle(
+    fontSize: 14, height: 1.35, fontWeight: FontWeight.w500, color: AppColors.inkMuted, fontFeatures: _tabular,
+  );
+  static const TextStyle figure = TextStyle(
+    fontSize: 32, height: 1.1, fontWeight: FontWeight.w600, color: AppColors.ink, fontFeatures: _tabular, letterSpacing: -0.5,
+  );
 }

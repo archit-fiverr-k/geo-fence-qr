@@ -1,33 +1,47 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/services/location_service.dart';
 import '../../data/professor_repository.dart';
 import '../../domain/attendance_session_model.dart';
 import '../../domain/professor_lecture_model.dart';
 
-final professorRepositoryProvider = Provider<ProfessorRepository>((ref) {
-  return ProfessorRepository();
-});
+final professorRepositoryProvider = Provider<ProfessorRepository>((ref) => ProfessorRepository());
 
-// ── Dashboard State & Notifier ─────────────────────────────────────────────
+String _msg(Object e) => e.toString().replaceAll('Exception: ', '');
+
+// ── Classes ────────────────────────────────────────────────────────────────
+
 class ProfessorDashboardState {
   final bool isLoading;
-  final List<ProfessorLectureModel> todayClasses;
+  final bool hasLoaded;
+  final List<ProfessorLectureModel> classes;
   final String? errorMessage;
 
   const ProfessorDashboardState({
     this.isLoading = false,
-    this.todayClasses = const [],
+    this.hasLoaded = false,
+    this.classes = const [],
     this.errorMessage,
   });
 
+  /// Attendance currently running (normally at most one).
+  List<ProfessorLectureModel> get open => classes.where((c) => c.isOpen).toList();
+  List<ProfessorLectureModel> get today => classes.where((c) => c.isToday && !c.isOpen).toList();
+  List<ProfessorLectureModel> get upcoming =>
+      classes.where((c) => !c.isToday && !c.isPast && !c.isOpen).toList();
+  List<ProfessorLectureModel> get recent =>
+      classes.where((c) => c.isPast && !c.isOpen).toList().reversed.toList();
+
   ProfessorDashboardState copyWith({
     bool? isLoading,
-    List<ProfessorLectureModel>? todayClasses,
+    bool? hasLoaded,
+    List<ProfessorLectureModel>? classes,
     String? errorMessage,
   }) {
     return ProfessorDashboardState(
       isLoading: isLoading ?? this.isLoading,
-      todayClasses: todayClasses ?? this.todayClasses,
+      hasLoaded: hasLoaded ?? this.hasLoaded,
+      classes: classes ?? this.classes,
       errorMessage: errorMessage,
     );
   }
@@ -41,45 +55,67 @@ class ProfessorDashboardNotifier extends StateNotifier<ProfessorDashboardState> 
   }
 
   Future<void> loadDashboard() async {
-    state = state.copyWith(isLoading: true, errorMessage: null);
+    state = state.copyWith(isLoading: true);
     try {
-      final classes = await _repository.getTodayClasses();
-      state = state.copyWith(isLoading: false, todayClasses: classes);
+      final classes = await _repository.getClasses();
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, hasLoaded: true, classes: classes);
     } catch (e) {
-      state = state.copyWith(
-        isLoading: false,
-        errorMessage: e.toString().replaceAll('Exception: ', ''),
-      );
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, errorMessage: _msg(e));
     }
+  }
+
+  Future<void> cancelClass(String lectureId) async {
+    await _repository.cancelClass(lectureId);
+    await loadDashboard();
   }
 }
 
 final professorDashboardProvider =
     StateNotifierProvider<ProfessorDashboardNotifier, ProfessorDashboardState>((ref) {
-  final repo = ref.watch(professorRepositoryProvider);
-  return ProfessorDashboardNotifier(repo);
+  return ProfessorDashboardNotifier(ref.watch(professorRepositoryProvider));
 });
 
-// ── Live Attendance Session State & Notifier (Automatic Polling Stream) ───
+final courseOptionsProvider = FutureProvider.autoDispose<List<CourseOption>>((ref) {
+  return ref.watch(professorRepositoryProvider).getCourses();
+});
+
+final yearGroupsProvider = FutureProvider.autoDispose<List<YearGroup>>((ref) {
+  return ref.watch(professorRepositoryProvider).getYearGroups();
+});
+
+final classRegisterProvider = FutureProvider.autoDispose.family<ClassRegister, String>((ref, lectureId) {
+  return ref.watch(professorRepositoryProvider).getClassAttendance(lectureId);
+});
+
+// ── Live attendance (long-poll keeps the QR in sync) ─────────────────────────
+
 class LiveAttendanceState {
   final bool isLoading;
   final AttendanceSessionModel? session;
-  final String? currentQrToken;
-  final int sequenceNumber;
-  final DateTime? expiresAt;
+  final LiveSessionInfo? info;
+  final LiveQrToken? token;
   final List<PresentStudentModel> presentStudents;
+  final PresentStudentModel? lastMarked;
+  final int eligibleCount;
   final String? errorMessage;
   final bool isEnded;
+  final bool isEnding;
+  final bool isReconnecting;
 
   const LiveAttendanceState({
     this.isLoading = false,
     this.session,
-    this.currentQrToken,
-    this.sequenceNumber = 1,
-    this.expiresAt,
+    this.info,
+    this.token,
     this.presentStudents = const [],
+    this.lastMarked,
+    this.eligibleCount = 0,
     this.errorMessage,
     this.isEnded = false,
+    this.isEnding = false,
+    this.isReconnecting = false,
   });
 
   int get presentCount => presentStudents.length;
@@ -87,22 +123,28 @@ class LiveAttendanceState {
   LiveAttendanceState copyWith({
     bool? isLoading,
     AttendanceSessionModel? session,
-    String? currentQrToken,
-    int? sequenceNumber,
-    DateTime? expiresAt,
+    LiveSessionInfo? info,
+    LiveQrToken? token,
     List<PresentStudentModel>? presentStudents,
+    PresentStudentModel? lastMarked,
+    int? eligibleCount,
     String? errorMessage,
     bool? isEnded,
+    bool? isEnding,
+    bool? isReconnecting,
   }) {
     return LiveAttendanceState(
       isLoading: isLoading ?? this.isLoading,
       session: session ?? this.session,
-      currentQrToken: currentQrToken ?? this.currentQrToken,
-      sequenceNumber: sequenceNumber ?? this.sequenceNumber,
-      expiresAt: expiresAt ?? this.expiresAt,
+      info: info ?? this.info,
+      token: token ?? this.token,
       presentStudents: presentStudents ?? this.presentStudents,
+      lastMarked: lastMarked ?? this.lastMarked,
+      eligibleCount: eligibleCount ?? this.eligibleCount,
       errorMessage: errorMessage,
       isEnded: isEnded ?? this.isEnded,
+      isEnding: isEnding ?? this.isEnding,
+      isReconnecting: isReconnecting ?? this.isReconnecting,
     );
   }
 }
@@ -110,87 +152,102 @@ class LiveAttendanceState {
 class LiveAttendanceNotifier extends StateNotifier<LiveAttendanceState> {
   final ProfessorRepository _repository;
   final String lectureId;
-  Timer? _pollingTimer;
+  bool _polling = false;
+  bool _disposed = false;
 
-  LiveAttendanceNotifier(this._repository, this.lectureId)
-      : super(const LiveAttendanceState(isLoading: true)) {
+  LiveAttendanceNotifier(this._repository, this.lectureId) : super(const LiveAttendanceState(isLoading: true)) {
     initSession();
   }
 
   Future<void> initSession() async {
-    state = state.copyWith(isLoading: true);
+    state = const LiveAttendanceState(isLoading: true);
     try {
-      final session = await _repository.startAttendanceSession(lectureId);
-
+      final position = await LocationService.instance.getCurrentLocation();
+      final session = await _repository.startAttendanceSession(lectureId, position);
+      if (_disposed) return;
       state = state.copyWith(
         isLoading: false,
         session: session,
-        currentQrToken: session.token,
-        sequenceNumber: session.sequenceNumber,
-        expiresAt: session.expiresAt,
+        token: session.token,
+        eligibleCount: session.eligibleCount,
       );
-
-      // Start live sync timer to pull latest rotating QR token and attendee list
-      _startLivePolling(session.sessionId);
+      // First snapshot without waiting so the header and any resumed list appear at once.
+      await _apply(() => _repository.getLiveSession(session.sessionId));
+      _pollLoop(session.sessionId);
     } catch (e) {
-      state = state.copyWith(
-        isLoading: false,
-        errorMessage: e.toString().replaceAll('Exception: ', ''),
-      );
+      if (_disposed) return;
+      state = state.copyWith(isLoading: false, errorMessage: _msg(e));
     }
   }
 
-  void _startLivePolling(String sessionId) {
-    _pollingTimer?.cancel();
-    _pollingTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
-      if (state.isEnded) return;
-      try {
-        final liveData = await _repository.getLiveSession(sessionId);
-        final currentToken = liveData['currentToken'];
-        final attendees = liveData['presentStudents'] as List<PresentStudentModel>;
-
-        if (currentToken != null) {
-          state = state.copyWith(
-            currentQrToken: currentToken['token'] as String?,
-            sequenceNumber: (currentToken['sequence_number'] as num?)?.toInt() ?? state.sequenceNumber,
-            expiresAt: currentToken['expires_at'] != null
-                ? DateTime.tryParse(currentToken['expires_at'].toString())
-                : state.expiresAt,
-            presentStudents: attendees,
-          );
-        } else {
-          state = state.copyWith(presentStudents: attendees);
-        }
-      } catch (_) {}
-    });
+  Future<void> _apply(Future<LiveSessionSnapshot> Function() fetch) async {
+    final snap = await fetch();
+    if (_disposed) return;
+    state = state.copyWith(
+      info: snap.info,
+      token: snap.token,
+      presentStudents: snap.presentStudents,
+      lastMarked: snap.lastMarked,
+      eligibleCount: snap.eligibleCount,
+      isEnded: snap.status != 'ACTIVE',
+      isReconnecting: false,
+    );
   }
 
-  Future<void> endAttendance() async {
-    final sessionId = state.session?.sessionId;
-    if (sessionId == null) return;
+  /// Each request returns as soon as the QR changes, so the next code appears
+  /// on screen a fraction of a second after a student scans.
+  Future<void> _pollLoop(String sessionId) async {
+    if (_polling) return;
+    _polling = true;
+    var failures = 0;
+    while (!_disposed && !state.isEnded) {
+      try {
+        await _apply(() => _repository.getLiveSession(sessionId, since: state.token?.sequenceNumber, wait: true));
+        failures = 0;
+      } catch (_) {
+        if (_disposed) break;
+        failures++;
+        state = state.copyWith(isReconnecting: true);
+        await Future<void>.delayed(Duration(milliseconds: 500 * failures.clamp(1, 6)));
+      }
+    }
+    _polling = false;
+  }
 
-    _pollingTimer?.cancel();
-    state = state.copyWith(isLoading: true);
+  Future<void> rotateQrToken() async {
+    final sessionId = state.session?.sessionId;
+    if (sessionId == null || state.isEnded) return;
+    try {
+      final token = await _repository.rotateQr(sessionId);
+      if (!_disposed && token != null) state = state.copyWith(token: token);
+    } catch (_) {}
+  }
+
+  Future<bool> endAttendance() async {
+    final sessionId = state.session?.sessionId;
+    if (sessionId == null) return false;
+    state = state.copyWith(isEnding: true);
     try {
       await _repository.endAttendanceSession(sessionId);
-      state = state.copyWith(isLoading: false, isEnded: true);
+      try {
+        await _apply(() => _repository.getLiveSession(sessionId));
+      } catch (_) {}
+      if (!_disposed) state = state.copyWith(isEnding: false, isEnded: true);
+      return true;
     } catch (e) {
-      state = state.copyWith(
-        isLoading: false,
-        errorMessage: e.toString().replaceAll('Exception: ', ''),
-      );
+      if (!_disposed) state = state.copyWith(isEnding: false, errorMessage: _msg(e));
+      return false;
     }
   }
 
   @override
   void dispose() {
-    _pollingTimer?.cancel();
+    _disposed = true;
     super.dispose();
   }
 }
 
-final liveAttendanceProvider = StateNotifierProvider.family<LiveAttendanceNotifier,
-    LiveAttendanceState, String>((ref, lectureId) {
-  final repo = ref.watch(professorRepositoryProvider);
-  return LiveAttendanceNotifier(repo, lectureId);
+final liveAttendanceProvider =
+    StateNotifierProvider.autoDispose.family<LiveAttendanceNotifier, LiveAttendanceState, String>((ref, lectureId) {
+  return LiveAttendanceNotifier(ref.watch(professorRepositoryProvider), lectureId);
 });

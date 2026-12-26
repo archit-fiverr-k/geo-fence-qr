@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/network/api_client.dart';
 import '../../data/auth_repository.dart';
 import '../../domain/user_model.dart';
 
@@ -39,9 +41,26 @@ class AuthState {
 
 class AuthNotifier extends StateNotifier<AuthState> {
   final AuthRepository _repository;
+  late final StreamSubscription<void> _unauthorizedSub;
 
   AuthNotifier(this._repository) : super(const AuthState()) {
+    // Server revoked the session (expired, logged out, or signed in on another phone).
+    _unauthorizedSub = ApiClient.onUnauthorized.listen((_) {
+      if (state.user != null) {
+        state = state.copyWith(
+          clearUser: true,
+          isLoading: false,
+          errorMessage: 'Your session ended. Please sign in again.',
+        );
+      }
+    });
     checkAuth();
+  }
+
+  @override
+  void dispose() {
+    _unauthorizedSub.cancel();
+    super.dispose();
   }
 
   Future<void> checkAuth() async {

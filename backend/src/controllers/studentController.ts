@@ -1,167 +1,144 @@
 import { Request, Response } from 'express';
+import { env } from '../config/env';
 import { query } from '../config/db';
+import { ELIGIBLE, HELD, audienceLabel } from '../services/eligibility';
 
 export const getStudentDashboard = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const userId = req.user?.id;
+  const studentId = req.user!.studentId!;
 
-    // 1. Get student record
-    const studentRes = await query(
-      `SELECT s.id as student_id, s.roll_number, s.year, s.section, u.full_name, d.name as department_name
+  const profile = await query(
+    `SELECT COALESCE(s.roll_number, s.student_id_number) AS roll_number, s.year, s.section,
+            d.name AS department_name
+       FROM students s LEFT JOIN departments d ON d.id = s.department_id
+      WHERE s.id = $1`,
+    [studentId],
+  );
+
+  // Every class scheduled for this student's year (and section), from today to a week ahead.
+  const lectures = await query(
+    `SELECT l.id AS lecture_id, to_char(l.class_date, 'YYYY-MM-DD') AS class_date,
+            to_char(l.start_time, 'HH24:MI') AS start_time, to_char(l.end_time, 'HH24:MI') AS end_time,
+            l.classroom, l.status AS lecture_status, l.target_year, l.target_section,
+            (l.class_date = (now() AT TIME ZONE $2)::date) AS is_today,
+            c.course_code, c.course_name, u.full_name AS professor_name,
+            a.id AS attendance_id, a.status AS attendance_status, a.marked_at
        FROM students s
-       JOIN users u ON s.user_id = u.id
-       LEFT JOIN departments d ON s.department_id = d.id
-       WHERE s.user_id = $1`,
-      [userId]
-    );
+       JOIN lectures l ON ${ELIGIBLE('s', 'l')}
+       JOIN courses c ON c.id = l.course_id
+       JOIN professors p ON p.id = l.professor_id
+       JOIN users u ON u.id = p.user_id
+       LEFT JOIN attendance a ON a.lecture_id = l.id AND a.student_id = s.id
+      WHERE s.id = $1
+        AND (l.status = 'ATTENDANCE_OPEN'
+             OR l.class_date BETWEEN (now() AT TIME ZONE $2)::date AND (now() AT TIME ZONE $2)::date + 7)
+      ORDER BY l.class_date, l.start_time`,
+    [studentId, env.appTimezone],
+  );
 
-    if (studentRes.rows.length === 0) {
-      res.status(404).json({ success: false, message: 'Student profile not found' });
-      return;
-    }
+  const stats = await query(
+    `SELECT COUNT(*)::int AS total,
+            COUNT(a.id) FILTER (WHERE a.status = 'PRESENT')::int AS attended
+       FROM students s
+       JOIN lectures l ON ${ELIGIBLE('s', 'l')}
+       LEFT JOIN attendance a ON a.lecture_id = l.id AND a.student_id = s.id
+      WHERE s.id = $1 AND ${HELD}`,
+    [studentId],
+  );
+  const total: number = stats.rows[0].total;
+  const attended: number = stats.rows[0].attended;
+  const p = profile.rows[0] ?? {};
 
-    const student = studentRes.rows[0];
-
-    // 2. Fetch today's lectures for enrolled courses
-    const lecturesRes = await query(
-      `SELECT l.id as lecture_id, l.class_date, l.start_time, l.end_time, l.classroom, l.status as lecture_status,
-              c.course_code, c.course_name,
-              u.full_name as professor_name,
-              a.id as attendance_id, a.status as attendance_status, a.marked_at
-       FROM lectures l
-       JOIN courses c ON l.course_id = c.id
-       JOIN enrollments e ON e.course_id = c.id AND e.student_id = $1
-       JOIN professors p ON l.professor_id = p.id
-       JOIN users u ON p.user_id = u.id
-       LEFT JOIN attendance a ON a.lecture_id = l.id AND a.student_id = $1
-       WHERE l.class_date = CURRENT_DATE AND l.status != 'CANCELLED'
-       ORDER BY l.start_time ASC`,
-      [student.student_id]
-    );
-
-    const classes = lecturesRes.rows.map((row) => {
-      const isAttendanceOpen = row.lecture_status === 'ATTENDANCE_OPEN';
-      const isClosed = row.lecture_status === 'COMPLETED';
-
-      return {
-        lectureId: row.lecture_id,
-        courseCode: row.course_code,
-        courseName: row.course_name,
-        professorName: row.professor_name,
-        classroom: row.classroom,
-        startTime: row.start_time.substring(0, 5),
-        endTime: row.end_time.substring(0, 5),
-        attendanceStartTime: row.start_time.substring(0, 5),
-        windowStatus: isAttendanceOpen ? 'OPEN' : (isClosed ? 'CLOSED' : 'LOCKED'),
-        remainingSeconds: 0,
-        attendance: row.attendance_id
-          ? {
-              id: row.attendance_id,
-              status: row.attendance_status,
-              submittedAt: row.marked_at,
-            }
-          : null,
-      };
-    });
-
-    // Calculate overall attendance stats for this specific student's enrolled courses
-    const totalCountRes = await query(
-      `SELECT COUNT(l.id) as total 
-       FROM lectures l
-       JOIN enrollments e ON e.course_id = l.course_id
-       WHERE e.student_id = $1 AND l.class_date <= CURRENT_DATE`,
-      [student.student_id]
-    );
-    const attendedCountRes = await query(
-      `SELECT COUNT(id) as attended FROM attendance WHERE student_id = $1 AND status = 'PRESENT'`,
-      [student.student_id]
-    );
-
-    const total = parseInt(totalCountRes.rows[0]?.total || '0', 10);
-    const attended = parseInt(attendedCountRes.rows[0]?.attended || '0', 10);
-    const percentage = total > 0 ? Math.round((attended / total) * 100) : 0;
-
-    res.json({
-      success: true,
-      student: {
-        id: student.student_id,
-        name: student.full_name,
-        rollNumber: student.roll_number,
-        year: student.year,
-        section: student.section,
-        department: student.department_name,
-      },
-      stats: {
-        totalClasses: total,
-        attendedClasses: attended,
-        pendingClasses: 0,
-        overallPercentage: percentage,
-      },
-      todayClasses: classes,
-    });
-  } catch (error: any) {
-    console.error('Error fetching student dashboard:', error);
-    res.status(500).json({ success: false, message: 'Internal server error' });
-  }
+  res.json({
+    success: true,
+    student: {
+      id: studentId,
+      name: req.user!.fullName,
+      rollNumber: p.roll_number,
+      year: p.year,
+      section: p.section,
+      department: p.department_name,
+    },
+    stats: {
+      totalClasses: total,
+      attendedClasses: attended,
+      overallPercentage: total > 0 ? Math.round((attended / total) * 100) : null,
+    },
+    classes: lectures.rows.map((r) => ({
+      lectureId: r.lecture_id,
+      courseCode: r.course_code,
+      courseName: r.course_name,
+      professorName: r.professor_name,
+      classroom: r.classroom,
+      audience: audienceLabel(r.target_year, r.target_section),
+      classDate: r.class_date,
+      isToday: r.is_today,
+      startTime: r.start_time,
+      endTime: r.end_time,
+      status: r.lecture_status,
+      attendance: r.attendance_id
+        ? { id: r.attendance_id, status: r.attendance_status, markedAt: r.marked_at }
+        : null,
+    })),
+  });
 };
 
 export const getAttendanceHistory = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const userId = req.user?.id;
-    const studentRes = await query(`SELECT id FROM students WHERE user_id = $1`, [userId]);
-    if (studentRes.rows.length === 0) {
-      res.status(404).json({ success: false, message: 'Student profile not found' });
-      return;
-    }
-    const studentId = studentRes.rows[0].id;
-
-    const historyRes = await query(
-      `SELECT a.id, a.status, a.marked_at, l.class_date, l.start_time, l.end_time, l.classroom,
-              c.course_code, c.course_name
-       FROM attendance a
-       JOIN lectures l ON a.lecture_id = l.id
-       JOIN courses c ON l.course_id = c.id
-       WHERE a.student_id = $1
-       ORDER BY a.marked_at DESC`,
-      [studentId]
-    );
-
-    res.json({
-      success: true,
-      history: historyRes.rows.map((r) => ({
-        id: r.id,
-        courseName: r.course_name,
-        courseCode: r.course_code,
-        date: r.class_date,
-        time: `${r.start_time.substring(0, 5)} - ${r.end_time.substring(0, 5)}`,
-        classroom: r.classroom,
-        status: r.status,
-        markedAt: r.marked_at,
-      })),
-    });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: 'Internal server error' });
-  }
+  // Every held class for this student, present or absent, newest first.
+  const history = await query(
+    `SELECT l.id AS lecture_id, COALESCE(a.status, 'ABSENT') AS status, a.marked_at,
+            to_char(l.class_date, 'YYYY-MM-DD') AS class_date,
+            to_char(l.start_time, 'HH24:MI') AS start_time, to_char(l.end_time, 'HH24:MI') AS end_time,
+            l.classroom, c.course_code, c.course_name, u.full_name AS professor_name
+       FROM students s
+       JOIN lectures l ON ${ELIGIBLE('s', 'l')}
+       JOIN courses c ON c.id = l.course_id
+       JOIN professors p ON p.id = l.professor_id
+       JOIN users u ON u.id = p.user_id
+       LEFT JOIN attendance a ON a.lecture_id = l.id AND a.student_id = s.id
+      WHERE s.id = $1 AND ${HELD}
+      ORDER BY l.class_date DESC, l.start_time DESC
+      LIMIT 500`,
+    [req.user!.studentId],
+  );
+  res.json({
+    success: true,
+    history: history.rows.map((r) => ({
+      lectureId: r.lecture_id,
+      courseName: r.course_name,
+      courseCode: r.course_code,
+      professorName: r.professor_name,
+      date: r.class_date,
+      startTime: r.start_time,
+      endTime: r.end_time,
+      classroom: r.classroom,
+      status: r.status,
+      markedAt: r.marked_at,
+    })),
+  });
 };
 
 export const getAttendanceSummary = async (req: Request, res: Response): Promise<void> => {
+  const summary = await query(
+    `SELECT c.course_code, c.course_name,
+            COUNT(l.id)::int AS total,
+            COUNT(a.id) FILTER (WHERE a.status = 'PRESENT')::int AS attended
+       FROM students s
+       JOIN lectures l ON ${ELIGIBLE('s', 'l')}
+       JOIN courses c ON c.id = l.course_id
+       LEFT JOIN attendance a ON a.lecture_id = l.id AND a.student_id = s.id
+      WHERE s.id = $1 AND ${HELD}
+      GROUP BY c.id, c.course_code, c.course_name
+      ORDER BY c.course_code`,
+    [req.user!.studentId],
+  );
   res.json({
     success: true,
-    summary: [
-      {
-        courseCode: 'CS101',
-        courseName: 'Programming Fundamentals',
-        total: 24,
-        attended: 22,
-        percentage: 92,
-      },
-      {
-        courseCode: 'CS201',
-        courseName: 'Data Structures & Algorithms',
-        total: 20,
-        attended: 18,
-        percentage: 90,
-      },
-    ],
+    summary: summary.rows.map((r) => ({
+      courseCode: r.course_code,
+      courseName: r.course_name,
+      total: r.total,
+      attended: r.attended,
+      percentage: r.total > 0 ? Math.round((r.attended / r.total) * 100) : null,
+    })),
   });
 };

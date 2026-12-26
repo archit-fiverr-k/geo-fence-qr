@@ -1,44 +1,44 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import '../../data/student_repository.dart';
 import '../../domain/scan_result_model.dart';
 import '../../domain/student_class_model.dart';
 
-final studentRepositoryProvider = Provider<StudentRepository>((ref) {
-  return StudentRepository();
-});
+final studentRepositoryProvider = Provider<StudentRepository>((ref) => StudentRepository());
 
 class StudentDashboardState {
   final bool isLoading;
-  final List<StudentClassModel> todayClasses;
+  final bool hasLoaded;
+  final List<StudentClassModel> classes;
   final StudentStatsModel? stats;
   final String? errorMessage;
-  final bool isScanning;
-  final ScanResultModel? lastScanResult;
 
   const StudentDashboardState({
     this.isLoading = false,
-    this.todayClasses = const [],
+    this.hasLoaded = false,
+    this.classes = const [],
     this.stats,
     this.errorMessage,
-    this.isScanning = false,
-    this.lastScanResult,
   });
+
+  List<StudentClassModel> get openNow => classes.where((c) => c.canScan).toList();
+  List<StudentClassModel> get today => classes.where((c) => c.isToday && !c.canScan).toList();
+  List<StudentClassModel> get later => classes.where((c) => !c.isToday && !c.canScan).toList();
 
   StudentDashboardState copyWith({
     bool? isLoading,
-    List<StudentClassModel>? todayClasses,
+    bool? hasLoaded,
+    List<StudentClassModel>? classes,
     StudentStatsModel? stats,
     String? errorMessage,
-    bool? isScanning,
-    ScanResultModel? lastScanResult,
   }) {
     return StudentDashboardState(
       isLoading: isLoading ?? this.isLoading,
-      todayClasses: todayClasses ?? this.todayClasses,
+      hasLoaded: hasLoaded ?? this.hasLoaded,
+      classes: classes ?? this.classes,
       stats: stats ?? this.stats,
       errorMessage: errorMessage,
-      isScanning: isScanning ?? this.isScanning,
-      lastScanResult: lastScanResult,
     );
   }
 }
@@ -51,35 +51,33 @@ class StudentDashboardNotifier extends StateNotifier<StudentDashboardState> {
   }
 
   Future<void> loadDashboard() async {
-    state = state.copyWith(isLoading: true, errorMessage: null);
+    state = state.copyWith(isLoading: true);
     try {
-      final classes = await _repository.getTodayClasses();
-      final stats = await _repository.getStudentStats();
-      state = state.copyWith(
-        isLoading: false,
-        todayClasses: classes,
-        stats: stats,
-      );
+      final data = await _repository.getDashboard();
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, hasLoaded: true, classes: data.classes, stats: data.stats);
     } catch (e) {
-      state = state.copyWith(
-        isLoading: false,
-        errorMessage: e.toString().replaceAll('Exception: ', ''),
-      );
+      if (!mounted) return;
+      state = state.copyWith(isLoading: false, errorMessage: e.toString().replaceAll('Exception: ', ''));
     }
   }
 
-  Future<ScanResultModel> submitScannedToken(String rawToken) async {
-    state = state.copyWith(isScanning: true);
-    final result = await _repository.submitQrToken(rawToken);
-    state = state.copyWith(isScanning: false, lastScanResult: result);
-    // Reload classes to reflect marked status immediately
-    await loadDashboard();
+  Future<ScanResultModel> submitScannedToken(String qrData, Position? position) async {
+    final result = await _repository.submitQrToken(qrData, position);
+    // Only refresh on a final outcome; retries while the class queues up must stay cheap.
+    if (result.success || result.isAlreadyMarked) unawaited(loadDashboard());
     return result;
   }
 }
 
-final studentDashboardProvider =
-    StateNotifierProvider<StudentDashboardNotifier, StudentDashboardState>((ref) {
-  final repo = ref.watch(studentRepositoryProvider);
-  return StudentDashboardNotifier(repo);
+final studentDashboardProvider = StateNotifierProvider<StudentDashboardNotifier, StudentDashboardState>((ref) {
+  return StudentDashboardNotifier(ref.watch(studentRepositoryProvider));
+});
+
+final attendanceHistoryProvider = FutureProvider.autoDispose<List<HistoryEntry>>((ref) {
+  return ref.watch(studentRepositoryProvider).getAttendanceHistory();
+});
+
+final attendanceSummaryProvider = FutureProvider.autoDispose<List<SubjectSummary>>((ref) {
+  return ref.watch(studentRepositoryProvider).getAttendanceSummary();
 });

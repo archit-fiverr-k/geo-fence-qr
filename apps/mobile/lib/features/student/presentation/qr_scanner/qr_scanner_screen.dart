@@ -1,11 +1,19 @@
+import 'dart:async';
+import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import '../../../../core/services/location_service.dart';
 import '../../../../theme/app_colors.dart';
 import '../../../../theme/app_text_styles.dart';
+import '../../../../theme/components.dart';
 import '../../domain/scan_result_model.dart';
 import '../providers/student_provider.dart';
+
+const _qrPrefix = 'attendance://scan?token=';
 
 class QrScannerScreen extends ConsumerStatefulWidget {
   const QrScannerScreen({super.key});
@@ -15,416 +23,379 @@ class QrScannerScreen extends ConsumerStatefulWidget {
 }
 
 class _QrScannerScreenState extends ConsumerState<QrScannerScreen> {
-  final MobileScannerController _controller = MobileScannerController();
-  final TextEditingController _manualInputCtrl = TextEditingController();
-  bool _isProcessing = false;
+  final MobileScannerController _controller = MobileScannerController(
+    formats: const [BarcodeFormat.qrCode],
+    detectionSpeed: DetectionSpeed.normal,
+    detectionTimeoutMs: 150,
+  );
+  final _random = Random();
+
+  StreamSubscription<Position>? _positionSub;
+  Position? _position;
+  String? _locationError;
+
+  bool _busy = false;
+  bool _finished = false;
   bool _torchOn = false;
+  String? _lastTried;
+  ScanResultModel? _result;
+  String _status = 'Point your camera at the QR code on the professor\'s screen.';
+  _StatusTone _tone = _StatusTone.info;
+
+  @override
+  void initState() {
+    super.initState();
+    _startLocation();
+  }
 
   @override
   void dispose() {
+    _positionSub?.cancel();
     _controller.dispose();
-    _manualInputCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _handleScannedValue(String code) async {
-    if (_isProcessing) return;
-    setState(() => _isProcessing = true);
-
+  Future<void> _startLocation() async {
+    setState(() => _locationError = null);
     try {
-      final trimmed = code.trim();
-      // Ensure the QR code was generated specifically for the university attendance system
-      if (!trimmed.startsWith('attendance://scan?token=') && !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(trimmed)) {
-        if (!mounted) return;
-        _showResultDialog(const ScanResultModel(
-          success: false,
-          errorCode: 'INVALID_QR_FORMAT',
-          message: 'Invalid QR Code. Please scan the official attendance QR displayed on the professor\'s screen.',
-        ));
-        return;
-      }
-
-      final result = await ref.read(studentDashboardProvider.notifier).submitScannedToken(trimmed);
-      if (!mounted) return;
-      _showResultDialog(result);
+      await LocationService.instance.ensurePermission();
+      _positionSub?.cancel();
+      _positionSub = LocationService.instance.watchPosition().listen(
+        (p) {
+          if (mounted) setState(() => _position = p);
+        },
+        onError: (Object e) {
+          if (mounted) setState(() => _locationError = e.toString());
+        },
+      );
+      final first = await LocationService.instance.getCurrentLocation();
+      if (mounted) setState(() => _position ??= first);
     } catch (e) {
-      if (!mounted) return;
-      _showResultDialog(ScanResultModel(
-        success: false,
-        errorCode: 'ERROR',
-        message: e.toString(),
-      ));
-    } finally {
-      if (mounted) {
-        setState(() => _isProcessing = false);
-      }
+      if (mounted) setState(() => _locationError = e.toString().replaceAll('Exception: ', ''));
     }
   }
 
-  void _showResultDialog(ScanResultModel result) {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        contentPadding: const EdgeInsets.all(28),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 80,
-              height: 80,
-              decoration: BoxDecoration(
-                color: result.success
-                    ? AppColors.successContainer
-                    : (result.isAlreadyMarked ? AppColors.primaryContainer : AppColors.errorContainer),
-                shape: BoxShape.circle,
-                boxShadow: [
-                  if (result.success) AppColors.glowSuccess,
-                ],
-              ),
-              child: Icon(
-                result.success
-                    ? Icons.check_circle_rounded
-                    : (result.isAlreadyMarked ? Icons.info_rounded : Icons.error_outline_rounded),
-                color: result.success
-                    ? AppColors.success
-                    : (result.isAlreadyMarked ? AppColors.primary : AppColors.error),
-                size: 48,
-              ),
-            ),
-            const SizedBox(height: 20),
-            Text(
-              result.success
-                  ? 'Attendance Marked'
-                  : (result.isAlreadyMarked
-                      ? 'Already Marked'
-                      : (result.isExpired
-                          ? 'QR Code Expired'
-                          : (result.isAlreadyUsed ? 'QR Already Used' : 'Scan Failed'))),
-              style: AppTextStyles.displaySmall.copyWith(
-                fontWeight: FontWeight.w700,
-                color: result.success ? AppColors.successDark : AppColors.textPrimary,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 10),
-            Text(
-              result.success
-                  ? '${result.courseName ?? "Course"}\nStatus: PRESENT'
-                  : (result.message ?? 'Attendance could not be recorded.'),
-              style: AppTextStyles.bodyMedium,
-              textAlign: TextAlign.center,
-            ),
-            if (result.success && result.markedAt != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceSecondary,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  'Marked at: ${result.markedAt!.hour.toString().padLeft(2, '0')}:${result.markedAt!.minute.toString().padLeft(2, '0')}',
-                  style: AppTextStyles.caption.copyWith(fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-            const SizedBox(height: 24),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: result.success ? AppColors.success : AppColors.primary,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  if (result.success || result.isAlreadyMarked) {
-                    context.pop();
-                  }
-                },
-                child: Text(
-                  result.success ? 'CONTINUE' : 'TRY AGAIN',
-                  style: const TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.5),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+  void _setStatus(String text, _StatusTone tone) {
+    if (!mounted) return;
+    setState(() {
+      _status = text;
+      _tone = tone;
+    });
+  }
+
+  Future<void> _onCode(String raw) async {
+    if (_busy || _finished) return;
+    final code = raw.trim();
+
+    if (!code.startsWith(_qrPrefix)) {
+      _setStatus('That is not an attendance QR code.', _StatusTone.warning);
+      return;
+    }
+    if (code == _lastTried) return; // same code we already tried; wait for the next one
+
+    final position = _position;
+    if (position == null) {
+      _setStatus(_locationError ?? 'Getting your location… hold on a moment.', _StatusTone.warning);
+      return;
+    }
+
+    _busy = true;
+    _lastTried = code;
+    _setStatus('Checking…', _StatusTone.info);
+
+    final result = await ref.read(studentDashboardProvider.notifier).submitScannedToken(code, position);
+    if (!mounted) return;
+
+    if (result.success) {
+      _finished = true;
+      HapticFeedback.heavyImpact();
+      await _controller.stop();
+      setState(() => _result = result);
+      return;
+    }
+
+    if (result.isRetryable) {
+      HapticFeedback.selectionClick();
+      if (result.isAlreadyUsed || result.isExpired) {
+        _setStatus('Someone scanned that code first. Hold steady for the next one…', _StatusTone.info);
+        // Small random pause spreads out retries when the whole class is scanning.
+        await Future<void>.delayed(Duration(milliseconds: 150 + _random.nextInt(450)));
+      } else {
+        _lastTried = null; // network / weak GPS: allow retrying the same code
+        _setStatus(result.message ?? 'Retrying…', _StatusTone.warning);
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      _busy = false;
+      return;
+    }
+
+    if (result.errorCode == 'SCAN_RATE_LIMIT_EXCEEDED') {
+      _setStatus(result.message ?? 'Too many attempts. Waiting a few seconds…', _StatusTone.warning);
+      await Future<void>.delayed(const Duration(seconds: 5));
+      _lastTried = null;
+      _busy = false;
+      return;
+    }
+
+    // Final outcome (already marked, not enrolled, outside classroom, closed…)
+    _finished = true;
+    HapticFeedback.vibrate();
+    await _controller.stop();
+    if (mounted) setState(() => _result = result);
+  }
+
+  void _resumeScanning() {
+    setState(() {
+      _finished = false;
+      _busy = false;
+      _lastTried = null;
+      _result = null;
+      _status = 'Point your camera at the QR code on the professor\'s screen.';
+      _tone = _StatusTone.info;
+    });
+    _controller.start();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: const Text('Scan attendance code', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600)),
+        actions: [
+          IconButton(
+            tooltip: _torchOn ? 'Turn off flashlight' : 'Turn on flashlight',
+            icon: Icon(_torchOn ? Icons.flashlight_on : Icons.flashlight_off_outlined, color: Colors.white),
+            onPressed: () {
+              _controller.toggleTorch();
+              setState(() => _torchOn = !_torchOn);
+            },
+          ),
+        ],
+      ),
+      body: Column(
         children: [
-          // ── Camera Feed ──
-          MobileScanner(
-            controller: _controller,
-            errorBuilder: (context, error) {
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.videocam_off_rounded, color: Colors.white70, size: 54),
-                      const SizedBox(height: 16),
-                      Text('Camera Access Required', style: AppTextStyles.headlineMedium.copyWith(color: Colors.white)),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Please allow camera permission to scan attendance QR codes.',
-                        style: AppTextStyles.bodyMedium.copyWith(color: Colors.white70),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 20),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-                        onPressed: () => _controller.start(),
-                        child: const Text('Try Again', style: TextStyle(color: Colors.white)),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-            onDetect: (capture) {
-              final barcodes = capture.barcodes;
-              for (final barcode in barcodes) {
-                if (barcode.rawValue != null) {
-                  _handleScannedValue(barcode.rawValue!);
-                  break;
-                }
-              }
-            },
-          ),
-
-          // ── Dark Vignette Overlay ──
-          Positioned.fill(
-            child: Container(
-              color: Colors.black.withValues(alpha: 0.5),
-            ),
-          ),
-
-          // ── Cutout Scanner Window ──
-          Center(
-            child: SizedBox(
-              width: 270,
-              height: 270,
-              child: Stack(
-                children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Colors.white24, width: 1.5),
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                  ),
-
-                  // Clean Static Center Reticle Target (No animation)
-                  Center(
-                    child: Container(
-                      width: 240,
-                      height: 240,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: AppColors.primaryLight.withValues(alpha: 0.35),
-                          width: 1,
-                        ),
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                MobileScanner(
+                  controller: _controller,
+                  errorBuilder: (context, error) => Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.no_photography_outlined, color: Colors.white70, size: 36),
+                          const SizedBox(height: 12),
+                          const Text('Camera access is needed',
+                              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Allow camera access for this app to scan the code on the professor\'s screen.',
+                            style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.4),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 16),
+                          OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Colors.white54),
+                            ),
+                            onPressed: () => _controller.start(),
+                            child: const Text('Try again'),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-
-                  // 4 Corner Brackets
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    child: _buildCorner(top: true, left: true),
-                  ),
-                  Positioned(
-                    top: 0,
-                    right: 0,
-                    child: _buildCorner(top: true, left: false),
-                  ),
-                  Positioned(
-                    bottom: 0,
-                    left: 0,
-                    child: _buildCorner(top: false, left: true),
-                  ),
-                  Positioned(
-                    bottom: 0,
-                    right: 0,
-                    child: _buildCorner(top: false, left: false),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // ── Header Controls ──
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  IconButton.filled(
-                    style: IconButton.styleFrom(
-                      backgroundColor: Colors.black.withValues(alpha: 0.5),
-                    ),
-                    icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
-                    onPressed: () => context.pop(),
-                  ),
-                  Text(
-                    'Scan Professor QR',
-                    style: AppTextStyles.titleMedium.copyWith(color: Colors.white, fontWeight: FontWeight.w700),
-                  ),
-                  Row(
-                    children: [
-                      IconButton.filled(
-                        style: IconButton.styleFrom(
-                          backgroundColor: Colors.black.withValues(alpha: 0.5),
-                        ),
-                        icon: Icon(
-                          _torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
-                          color: _torchOn ? AppColors.accentLight : Colors.white,
-                        ),
-                        onPressed: () {
-                          _controller.toggleTorch();
-                          setState(() => _torchOn = !_torchOn);
-                        },
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filled(
-                        style: IconButton.styleFrom(
-                          backgroundColor: Colors.black.withValues(alpha: 0.5),
-                        ),
-                        icon: const Icon(Icons.flip_camera_ios_rounded, color: Colors.white),
-                        onPressed: () => _controller.switchCamera(),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // ── Instruction Pill ──
-          Positioned(
-            bottom: 110,
-            left: 24,
-            right: 24,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.white12),
-              ),
-              child: const Row(
-                children: [
-                  Icon(Icons.shield_outlined, color: AppColors.accentLight, size: 20),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Hold camera steady. Each QR code is single-use and consumed immediately upon scan.',
-                      style: TextStyle(color: Colors.white, fontSize: 12, height: 1.4),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // ── Manual Input Tray (Desktop / Emulator / Fallback) ──
-          Positioned(
-            bottom: 24,
-            left: 20,
-            right: 20,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: const [AppColors.cardShadow],
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _manualInputCtrl,
-                      style: const TextStyle(fontSize: 13, color: AppColors.textPrimary),
-                      decoration: const InputDecoration(
-                        hintText: 'Paste token or attendance URL...',
-                        isDense: true,
-                        filled: false,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(vertical: 10),
-                      ),
-                    ),
-                  ),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    onPressed: () {
-                      if (_manualInputCtrl.text.trim().isNotEmpty) {
-                        _handleScannedValue(_manualInputCtrl.text.trim());
+                  onDetect: (capture) {
+                    for (final barcode in capture.barcodes) {
+                      final value = barcode.rawValue;
+                      if (value != null) {
+                        _onCode(value);
+                        break;
                       }
-                    },
-                    child: const Text('SUBMIT', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                  ),
-                ],
-              ),
+                    }
+                  },
+                ),
+                IgnorePointer(child: CustomPaint(painter: _WindowPainter(dim: _result != null))),
+              ],
             ),
           ),
-
-          // ── Loading Overlay ──
-          if (_isProcessing)
-            Container(
-              color: Colors.black87,
-              child: const Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(color: AppColors.accentLight),
-                    SizedBox(height: 18),
-                    Text(
-                      'Validating single-use token on server...',
-                      style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+          _BottomPanel(
+            child: _result == null ? _scanningPanel() : _resultPanel(_result!),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildCorner({required bool top, required bool left}) {
+  Widget _scanningPanel() {
+    final warn = _tone == _StatusTone.warning;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 22,
+              height: 22,
+              child: _busy
+                  ? const Padding(padding: EdgeInsets.all(2), child: CircularProgressIndicator(strokeWidth: 2))
+                  : Icon(warn ? Icons.error_outline : Icons.qr_code_scanner, size: 22,
+                      color: warn ? AppColors.open : AppColors.brand),
+            ),
+            const SizedBox(width: 12),
+            Expanded(child: Text(_status, style: AppText.body)),
+          ],
+        ),
+        const SizedBox(height: 14),
+        const Divider(),
+        const SizedBox(height: 10),
+        _LocationLine(error: _locationError, accuracy: _position?.accuracy, onRetry: _startLocation),
+      ],
+    );
+  }
+
+  Widget _resultPanel(ScanResultModel r) {
+    final positive = r.success;
+    final neutral = r.isAlreadyMarked;
+    final canRetry = r.isOutsideGeofence || r.isLocationProblem || r.errorCode == 'INVALID_QR';
+    final tone = positive ? Tone.present : (neutral ? Tone.brand : Tone.absent);
+    final icon = positive ? Icons.check_circle : (neutral ? Icons.info_outline : Icons.error_outline);
+
+    final detail = positive
+        ? [
+            if (r.courseName != null) '${r.courseName}${r.courseCode != null ? ' (${r.courseCode})' : ''}',
+            if (r.markedAt != null) 'Recorded at ${Fmt.clock(r.markedAt)}',
+          ].join('\n')
+        : (r.message ?? 'Attendance could not be recorded.');
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(color: tone.bg, shape: BoxShape.circle),
+              child: Icon(icon, color: tone.fg, size: 26),
+            ),
+            const SizedBox(width: 14),
+            Expanded(child: Text(r.title, style: AppText.title)),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text(detail, style: AppText.bodyMuted),
+        const SizedBox(height: 18),
+        if (canRetry)
+          FilledButton(
+            onPressed: () {
+              if (r.isLocationProblem) _startLocation();
+              _resumeScanning();
+            },
+            child: const Text('Scan again'),
+          )
+        else
+          FilledButton(onPressed: () => context.pop(), child: const Text('Done')),
+        if (r.errorCode == 'LOCATION_REQUIRED')
+          TextButton(onPressed: LocationService.instance.openSettings, child: const Text('Open location settings')),
+        if (canRetry)
+          TextButton(onPressed: () => context.pop(), child: const Text('Back to classes')),
+      ],
+    );
+  }
+}
+
+enum _StatusTone { info, warning }
+
+class _BottomPanel extends StatelessWidget {
+  final Widget child;
+  const _BottomPanel({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
-      width: 28,
-      height: 28,
-      decoration: BoxDecoration(
-        border: Border(
-          top: top ? const BorderSide(color: AppColors.primaryLight, width: 4) : BorderSide.none,
-          bottom: !top ? const BorderSide(color: AppColors.primaryLight, width: 4) : BorderSide.none,
-          left: left ? const BorderSide(color: AppColors.primaryLight, width: 4) : BorderSide.none,
-          right: !left ? const BorderSide(color: AppColors.primaryLight, width: 4) : BorderSide.none,
+      width: double.infinity,
+      decoration: const BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+          child: AnimatedSize(duration: const Duration(milliseconds: 180), alignment: Alignment.topCenter, child: child),
         ),
       ),
+    );
+  }
+}
+
+/// Darkens everything outside a square scan window.
+class _WindowPainter extends CustomPainter {
+  final bool dim;
+  _WindowPainter({required this.dim});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final side = (size.shortestSide * 0.68).clamp(200.0, 300.0);
+    final rect = Rect.fromCenter(center: size.center(Offset.zero), width: side, height: side);
+    final window = RRect.fromRectAndRadius(rect, const Radius.circular(12));
+    final shade = Path()
+      ..addRect(Offset.zero & size)
+      ..addRRect(window)
+      ..fillType = PathFillType.evenOdd;
+    canvas.drawPath(shade, Paint()..color = Colors.black.withValues(alpha: dim ? 0.75 : 0.5));
+    canvas.drawRRect(
+      window,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = Colors.white.withValues(alpha: dim ? 0.3 : 0.9),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_WindowPainter old) => old.dim != dim;
+}
+
+class _LocationLine extends StatelessWidget {
+  final String? error;
+  final double? accuracy;
+  final VoidCallback onRetry;
+
+  const _LocationLine({required this.error, required this.accuracy, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    final String label;
+    final Color color;
+    if (error != null) {
+      label = error!;
+      color = AppColors.absent;
+    } else if (accuracy == null) {
+      label = 'Finding your location…';
+      color = AppColors.inkMuted;
+    } else {
+      label = 'Location found, accurate to ${accuracy!.round()} m';
+      color = accuracy! <= 50 ? AppColors.present : AppColors.open;
+    }
+    return Row(
+      children: [
+        Icon(error != null ? Icons.location_off_outlined : Icons.location_on_outlined, size: 18, color: color),
+        const SizedBox(width: 8),
+        Expanded(child: Text(label, style: AppText.label.copyWith(color: color))),
+        if (error != null) TextButton(onPressed: onRetry, child: const Text('Retry')),
+      ],
     );
   }
 }

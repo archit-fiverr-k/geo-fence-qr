@@ -1,17 +1,22 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import '../../../../core/services/location_service.dart';
 import '../../../../theme/app_colors.dart';
 import '../../../../theme/app_text_styles.dart';
-import '../../../../utils/app_constants.dart';
+import '../../../../theme/app_theme.dart';
+import '../../../../theme/components.dart';
 import '../../domain/attendance_session_model.dart';
 import '../providers/professor_provider.dart';
 
+/// Live attendance: one QR code on screen, valid for a single scan.
+/// After each scan the student's details appear and a new code is shown.
 class AttendanceReviewScreen extends ConsumerStatefulWidget {
   final String lectureId;
-
   const AttendanceReviewScreen({super.key, required this.lectureId});
 
   @override
@@ -19,450 +24,411 @@ class AttendanceReviewScreen extends ConsumerStatefulWidget {
 }
 
 class _AttendanceReviewScreenState extends ConsumerState<AttendanceReviewScreen> {
-  Timer? _countdownTimer;
-  int _secondsRemaining = 15;
+  Timer? _ticker;
 
   @override
   void initState() {
     super.initState();
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      final state = ref.read(liveAttendanceProvider(widget.lectureId));
-      if (state.expiresAt != null) {
-        final diff = state.expiresAt!.difference(DateTime.now()).inSeconds;
-        setState(() {
-          _secondsRemaining = diff > 0 ? diff : 0;
-        });
-      }
+    WakelockPlus.enable().catchError((_) {});
+    _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (mounted) setState(() {});
     });
   }
 
   @override
   void dispose() {
-    _countdownTimer?.cancel();
+    _ticker?.cancel();
+    WakelockPlus.disable().catchError((_) {});
     super.dispose();
+  }
+
+  Future<void> _confirmEnd(LiveAttendanceState s) async {
+    final absent = (s.eligibleCount - s.presentCount).clamp(0, 1 << 30);
+    final ok = await confirmAction(
+      context,
+      title: 'End attendance?',
+      message: '${s.presentCount} of ${s.eligibleCount} students are marked present. '
+          '${absent == 0 ? 'Everyone has been marked.' : 'The other $absent will be recorded as absent.'} '
+          'The QR code stops working immediately.',
+      cancelLabel: 'Keep open',
+      confirmLabel: 'End attendance',
+      destructive: true,
+    );
+    if (!ok) return;
+    final done = await ref.read(liveAttendanceProvider(widget.lectureId).notifier).endAttendance();
+    if (done) ref.read(professorDashboardProvider.notifier).loadDashboard();
   }
 
   @override
   Widget build(BuildContext context) {
-    final liveState = ref.watch(liveAttendanceProvider(widget.lectureId));
-    final liveNotifier = ref.read(liveAttendanceProvider(widget.lectureId).notifier);
+    final s = ref.watch(liveAttendanceProvider(widget.lectureId));
+    final notifier = ref.read(liveAttendanceProvider(widget.lectureId).notifier);
+
+    ref.listen(liveAttendanceProvider(widget.lectureId).select((v) => v.lastMarked?.attendanceId), (prev, next) {
+      if (prev != null && next != null && prev != next) HapticFeedback.lightImpact();
+    });
+
+    final title = s.info?.courseName ?? 'Attendance';
+    final subtitle = s.info == null ? null : [s.info!.audience, if (s.info!.classroom.isNotEmpty) s.info!.classroom].join(' · ');
 
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Text('Live Attendance Hub'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_rounded),
-          onPressed: () => context.pop(),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, overflow: TextOverflow.ellipsis, style: AppText.heading),
+            if (subtitle != null) Text(subtitle, style: AppText.small.copyWith(color: AppColors.inkMuted)),
+          ],
         ),
+        actions: [
+          if (s.session != null && !s.isEnded)
+            PopupMenuButton<String>(
+              tooltip: 'More',
+              onSelected: (_) => notifier.rotateQrToken(),
+              itemBuilder: (_) => const [PopupMenuItem(value: 'rotate', child: Text('Show a new code'))],
+            ),
+        ],
       ),
-      body: liveState.isLoading && liveState.session == null
-          ? const Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircularProgressIndicator(color: AppColors.primary),
-                  SizedBox(height: 16),
-                  Text('Initializing secure attendance session...'),
-                ],
+      bottomNavigationBar: (s.session != null && !s.isEnded)
+          ? SafeArea(
+              child: Container(
+                decoration: const BoxDecoration(
+                  color: AppColors.surface,
+                  border: Border(top: BorderSide(color: AppColors.line)),
+                ),
+                padding: const EdgeInsets.fromLTRB(kGutter, 10, kGutter, 10),
+                child: OutlinedButton(
+                  style: AppTheme.destructive,
+                  onPressed: s.isEnding ? null : () => _confirmEnd(s),
+                  child: Text(s.isEnding ? 'Ending…' : 'End attendance'),
+                ),
               ),
             )
-          : liveState.errorMessage != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.error_outline_rounded, color: AppColors.error, size: 48),
-                        const SizedBox(height: 16),
-                        Text('Session Error', style: AppTextStyles.headlineMedium),
-                        const SizedBox(height: 8),
-                        Text(liveState.errorMessage!, textAlign: TextAlign.center),
-                        const SizedBox(height: 24),
-                        ElevatedButton(
-                          onPressed: () => liveNotifier.initSession(),
-                          child: const Text('Retry Session'),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              : liveState.isEnded
-                  ? _buildSessionEndedView(context, liveState)
-                  : _buildActiveSessionView(context, liveState, liveNotifier),
+          : null,
+      body: _body(s, notifier),
     );
   }
 
-  Widget _buildActiveSessionView(
-    BuildContext context,
-    LiveAttendanceState liveState,
-    LiveAttendanceNotifier liveNotifier,
-  ) {
-    final qrData = liveState.currentQrToken != null
-        ? 'attendance://scan?token=${liveState.currentQrToken}'
-        : null;
-
-    final timerFraction = (_secondsRemaining / 15.0).clamp(0.0, 1.0);
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(AppConstants.pagePaddingH),
-      child: Column(
-        children: [
-          // ── Realtime Status Bar ──
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.border),
-              boxShadow: const [AppColors.softShadow],
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: AppColors.success,
-                    boxShadow: [
-                      BoxShadow(color: Color(0x6610B981), blurRadius: 6, spreadRadius: 2),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  'BROADCASTING ACTIVE',
-                  style: AppTextStyles.overline.copyWith(
-                    color: AppColors.successDark,
-                    letterSpacing: 1.2,
-                  ),
-                ),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppColors.primaryContainer,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    'TOKEN #${liveState.sequenceNumber.toString().padLeft(3, '0')}',
-                    style: AppTextStyles.caption.copyWith(
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
+  Widget _body(LiveAttendanceState s, LiveAttendanceNotifier notifier) {
+    if (s.session == null && s.isLoading) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(height: 16),
+              Text('Getting your location and opening attendance…', style: AppText.bodyMuted, textAlign: TextAlign.center),
+            ],
           ),
-          const SizedBox(height: 16),
-
-          // ── Dynamic QR Presentation Card ──
-          Container(
-            padding: const EdgeInsets.all(28),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(24),
-              boxShadow: const [AppColors.cardShadow],
-              border: Border.all(color: AppColors.border),
-            ),
-            child: Column(
-              children: [
-                Text('Dynamic Attendance QR', style: AppTextStyles.headlineLarge),
-                const SizedBox(height: 4),
-                Text(
-                  'Each code is single-use and valid for a short window',
-                  style: AppTextStyles.bodySmall,
-                ),
-                const SizedBox(height: 24),
-
-                // QR Box with corner glow
-                Center(
-                  child: Container(
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: AppColors.primaryLight, width: 2.5),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x1A4F46E5),
-                          blurRadius: 24,
-                          spreadRadius: 2,
-                        ),
-                      ],
-                    ),
-                    child: qrData != null
-                        ? QrImageView(
-                            key: ValueKey(liveState.currentQrToken),
-                            data: qrData,
-                            version: QrVersions.auto,
-                            size: 230.0,
-                            backgroundColor: Colors.white,
-                            eyeStyle: const QrEyeStyle(
-                              eyeShape: QrEyeShape.square,
-                              color: AppColors.primaryDark,
-                            ),
-                            dataModuleStyle: const QrDataModuleStyle(
-                              dataModuleShape: QrDataModuleShape.square,
-                              color: AppColors.textPrimary,
-                            ),
-                          )
-                        : const SizedBox(
-                            width: 230,
-                            height: 230,
-                            child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
-                          ),
-                  ),
-                ),
-                const SizedBox(height: 20),
-
-                // Linear TTL Progress Bar
-                Column(
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('Auto-Rotation Window', style: AppTextStyles.caption),
-                        Text(
-                          '${_secondsRemaining}s remaining',
-                          style: AppTextStyles.caption.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: _secondsRemaining < 5 ? AppColors.error : AppColors.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: LinearProgressIndicator(
-                        value: timerFraction,
-                        minHeight: 6,
-                        backgroundColor: AppColors.surfaceSecondary,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          _secondsRemaining < 5 ? AppColors.error : AppColors.primary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-
-                // Students Present Counter Pill
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: AppColors.primaryGradient,
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: const [AppColors.floatingShadow],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.people_alt_rounded, color: Colors.white, size: 20),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Students Present: ${liveState.presentCount}',
-                        style: AppTextStyles.headlineSmall.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 20),
-
-          // ── Live Attendees Card ──
-          Container(
-            padding: const EdgeInsets.all(22),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: AppColors.border),
-              boxShadow: const [AppColors.softShadow],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Verified Attendees', style: AppTextStyles.headlineMedium),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: AppColors.successContainer,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        '${liveState.presentCount} Confirmed',
-                        style: AppTextStyles.caption.copyWith(
-                          color: AppColors.successDark,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const Divider(height: 24, color: AppColors.divider),
-                if (liveState.presentStudents.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 28),
-                    child: Center(
-                      child: Column(
-                        children: [
-                          Icon(Icons.qr_code_scanner_rounded, size: 40, color: AppColors.textTertiary),
-                          const SizedBox(height: 10),
-                          Text(
-                            'Waiting for students to scan...',
-                            style: AppTextStyles.bodyMedium.copyWith(color: AppColors.textTertiary),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  ListView.separated(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: liveState.presentStudents.length,
-                    separatorBuilder: (_, __) => const Divider(height: 14, color: AppColors.divider),
-                    itemBuilder: (context, index) {
-                      final s = liveState.presentStudents[index];
-                      final timeStr =
-                          '${s.markedAt.hour.toString().padLeft(2, '0')}:${s.markedAt.minute.toString().padLeft(2, '0')}';
-                      return ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: AppColors.successContainer,
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(Icons.check_rounded, color: AppColors.successDark, size: 22),
-                        ),
-                        title: Text(s.fullName, style: AppTextStyles.titleMedium),
-                        subtitle: Text('Roll No: ${s.rollNumber} • Scanned at $timeStr', style: AppTextStyles.caption),
-                        trailing: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: AppColors.successContainer,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            'PRESENT',
-                            style: AppTextStyles.overline.copyWith(
-                              color: AppColors.successDark,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
-
-          // ── END ATTENDANCE ACTION ──
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: () async {
-                final confirm = await showDialog<bool>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                    title: Text('End Attendance Session?', style: AppTextStyles.headlineLarge),
-                    content: const Text(
-                      'Terminating this session will immediately invalidate active QR tokens and lock attendance for this lecture.',
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx, false),
-                        child: const Text('Cancel'),
-                      ),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(backgroundColor: AppColors.error),
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: const Text('End Session', style: TextStyle(color: Colors.white)),
-                      ),
-                    ],
-                  ),
-                );
-
-                if (confirm == true) {
-                  await liveNotifier.endAttendance();
-                }
-              },
-              icon: const Icon(Icons.stop_circle_rounded, size: 22),
-              label: const Text('END ATTENDANCE', style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.5)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.error,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 18),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        ),
+      );
+    }
+    if (s.session == null) {
+      final isLocation = (s.errorMessage ?? '').toLowerCase().contains('location');
+      return Center(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              MessageView(
+                icon: isLocation ? Icons.location_off_outlined : Icons.error_outline,
+                title: 'Attendance could not start',
+                message: s.errorMessage,
+                actionLabel: 'Try again',
+                onAction: notifier.initSession,
               ),
-            ),
+              if (isLocation)
+                TextButton(onPressed: LocationService.instance.openSettings, child: const Text('Open location settings')),
+            ],
           ),
-          const SizedBox(height: 32),
+        ),
+      );
+    }
+    if (s.isEnded) return _EndedView(state: s, lectureId: widget.lectureId);
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(kGutter, 4, kGutter, 24),
+      children: [
+        _CountBar(present: s.presentCount, eligible: s.eligibleCount, reconnecting: s.isReconnecting),
+        const SizedBox(height: 12),
+        _QrPanel(token: s.token, reconnecting: s.isReconnecting),
+        const SizedBox(height: 12),
+        _JustMarked(student: s.lastMarked),
+        SectionHeader('Marked present (${s.presentCount})'),
+        if (s.presentStudents.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            child: Text('Students appear here as they scan.', style: AppText.bodyMuted),
+          )
+        else
+          ListPanel(
+            dividerIndent: 56,
+            children: [
+              for (var i = 0; i < s.presentStudents.length; i++)
+                _AttendeeRow(student: s.presentStudents[i], number: s.presentStudents.length - i),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class _CountBar extends StatelessWidget {
+  final int present;
+  final int eligible;
+  final bool reconnecting;
+  const _CountBar({required this.present, required this.eligible, required this.reconnecting});
+
+  @override
+  Widget build(BuildContext context) {
+    final fraction = eligible == 0 ? 0.0 : (present / eligible).clamp(0.0, 1.0);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text('$present', style: AppText.figure),
+              Padding(
+                padding: const EdgeInsets.only(left: 6, bottom: 4),
+                child: Text('of $eligible marked present', style: AppText.bodyMuted),
+              ),
+              const Spacer(),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: reconnecting
+                    ? const StatusTag('Reconnecting', tone: Tone.open, icon: Icons.sync)
+                    : const StatusTag('Live', tone: Tone.present),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          AppProgress(fraction, color: AppColors.present),
         ],
       ),
     );
   }
+}
 
-  Widget _buildSessionEndedView(BuildContext context, LiveAttendanceState liveState) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 88,
-              height: 88,
-              decoration: const BoxDecoration(
-                color: AppColors.successContainer,
-                shape: BoxShape.circle,
-                boxShadow: [AppColors.glowSuccess],
+class _QrPanel extends StatelessWidget {
+  final LiveQrToken? token;
+  final bool reconnecting;
+  const _QrPanel({required this.token, required this.reconnecting});
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final size = (width - 2 * kGutter - 48).clamp(200.0, 360.0);
+    final t = token;
+    final remainingMs = t == null ? 0 : t.expiresAt.difference(DateTime.now()).inMilliseconds.clamp(0, t.ttlSeconds * 1000);
+    final secs = (remainingMs / 1000).ceil();
+
+    return Panel(
+      padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+      child: Column(
+        children: [
+          SizedBox(
+            width: size,
+            height: size,
+            child: t == null
+                ? const Center(child: CircularProgressIndicator())
+                : AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: QrImageView(
+                      key: ValueKey(t.sequenceNumber),
+                      data: t.qrData,
+                      version: QrVersions.auto,
+                      size: size,
+                      padding: EdgeInsets.zero,
+                      errorCorrectionLevel: QrErrorCorrectLevel.M,
+                      eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: AppColors.ink),
+                      dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.square, color: AppColors.ink),
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'One scan per code. A new code appears after each student.',
+                  style: AppText.small.copyWith(color: AppColors.inkMuted),
+                ),
               ),
-              child: const Icon(Icons.check_circle_rounded, color: AppColors.success, size: 54),
-            ),
-            const SizedBox(height: 24),
-            Text('Session Completed', style: AppTextStyles.displaySmall),
-            const SizedBox(height: 8),
-            Text(
-              '${liveState.presentCount} students successfully marked attendance.',
-              style: AppTextStyles.bodyMedium,
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 32),
-            ElevatedButton(
-              onPressed: () => context.pop(),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              const SizedBox(width: 12),
+              Text(
+                t == null ? '' : 'Code ${t.sequenceNumber} · ${secs}s',
+                style: AppText.mono.copyWith(fontSize: 13),
               ),
-              child: const Text('Back to Dashboard', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-            ),
-          ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          AppProgress(
+            t == null ? 0 : remainingMs / (t.ttlSeconds * 1000),
+            height: 4,
+            color: secs <= 5 ? AppColors.open : AppColors.brand,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The student who scanned most recently, large enough to read from a step away.
+class _JustMarked extends StatelessWidget {
+  final PresentStudentModel? student;
+  const _JustMarked({required this.student});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = student;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      transitionBuilder: (child, anim) => FadeTransition(
+        opacity: anim,
+        child: SlideTransition(
+          position: Tween(begin: const Offset(0, 0.08), end: Offset.zero).animate(anim),
+          child: child,
         ),
       ),
+      child: s == null
+          ? Container(
+              key: const ValueKey('none'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(AppTheme.radius),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: const Text('Waiting for the first scan.', style: AppText.bodyMuted),
+            )
+          : Container(
+              key: ValueKey(s.attendanceId),
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.presentTint,
+                borderRadius: BorderRadius.circular(AppTheme.radius),
+              ),
+              child: Row(
+                children: [
+                  Initials(s.fullName, size: 52),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Marked present · ${Fmt.clock(s.markedAt)}',
+                            style: AppText.small.copyWith(color: AppColors.onPresentTint, fontWeight: FontWeight.w500)),
+                        const SizedBox(height: 2),
+                        Text(s.fullName, style: AppText.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        const SizedBox(height: 2),
+                        Text(
+                          [s.rollNumber, if (s.batch.isNotEmpty) s.batch].join(' · '),
+                          style: AppText.mono.copyWith(color: AppColors.inkMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+class _AttendeeRow extends StatelessWidget {
+  final PresentStudentModel student;
+  final int number;
+  const _AttendeeRow({required this.student, required this.number});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 28,
+            child: Text('$number', style: AppText.mono.copyWith(fontSize: 13, color: AppColors.inkFaint)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(student.fullName, style: AppText.body, maxLines: 1, overflow: TextOverflow.ellipsis),
+                Text(student.rollNumber, style: AppText.mono.copyWith(fontSize: 13)),
+              ],
+            ),
+          ),
+          Text(Fmt.clock(student.markedAt), style: AppText.mono.copyWith(fontSize: 13)),
+        ],
+      ),
+    );
+  }
+}
+
+class _EndedView extends StatelessWidget {
+  final LiveAttendanceState state;
+  final String lectureId;
+  const _EndedView({required this.state, required this.lectureId});
+
+  @override
+  Widget build(BuildContext context) {
+    final absent = (state.eligibleCount - state.presentCount).clamp(0, 1 << 30);
+    return ListView(
+      padding: const EdgeInsets.all(kGutter),
+      children: [
+        Panel(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const StatusTag('Attendance closed', tone: Tone.neutral, icon: Icons.lock_outline),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(child: _Figure(label: 'Present', value: state.presentCount, color: AppColors.present)),
+                  Expanded(child: _Figure(label: 'Absent', value: absent, color: AppColors.absent)),
+                  Expanded(child: _Figure(label: 'In class list', value: state.eligibleCount, color: AppColors.ink)),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        FilledButton(
+          onPressed: () => context.pushReplacement('/professor/register/$lectureId'),
+          child: const Text('View register'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton(onPressed: () => context.pop(), child: const Text('Back to classes')),
+      ],
+    );
+  }
+}
+
+class _Figure extends StatelessWidget {
+  final String label;
+  final int value;
+  final Color color;
+  const _Figure({required this.label, required this.value, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('$value', style: AppText.figure.copyWith(color: color)),
+        const SizedBox(height: 2),
+        Text(label, style: AppText.label),
+      ],
     );
   }
 }

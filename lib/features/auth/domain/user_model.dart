@@ -8,6 +8,7 @@ class UserModel {
   final UserRole role;
   final String? departmentName;
   final String? sectionName;
+  final String? yearName;
   final String? rollNumber;
   final String? employeeId;
   final String? studentId;
@@ -21,11 +22,18 @@ class UserModel {
     required this.role,
     this.departmentName,
     this.sectionName,
+    this.yearName,
     this.rollNumber,
     this.employeeId,
     this.studentId,
     this.professorId,
   });
+
+  /// "2nd Year · Section A"
+  String? get batch {
+    if (yearName == null || yearName!.isEmpty) return null;
+    return (sectionName == null || sectionName!.isEmpty) ? yearName : '$yearName · Section $sectionName';
+  }
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
     final roleStr = (json['role'] as String?)?.toUpperCase() ?? 'STUDENT';
@@ -51,6 +59,7 @@ class UserModel {
       role: role,
       departmentName: json['department_name'] as String? ?? json['department'] as String?,
       sectionName: json['section_name'] as String? ?? json['section'] as String?,
+      yearName: json['year_name'] as String? ?? json['year'] as String?,
       rollNumber: json['roll_number'] as String? ?? json['rollNumber'] as String?,
       employeeId: json['employee_id'] as String? ?? json['employeeId'] as String?,
       studentId: json['student_id'] as String?,
@@ -67,6 +76,7 @@ class UserModel {
       'role': role.name.toUpperCase(),
       'department_name': departmentName,
       'section_name': sectionName,
+      'year_name': yearName,
       'roll_number': rollNumber,
       'employee_id': employeeId,
       'student_id': studentId,

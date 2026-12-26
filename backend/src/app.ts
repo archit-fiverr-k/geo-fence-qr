@@ -1,118 +1,69 @@
-import express, { Application, Request, Response, NextFunction } from 'express';
+import express, { Application, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { env } from './config/env';
+import { query } from './config/db';
 import authRoutes from './routes/authRoutes';
 import studentRoutes from './routes/studentRoutes';
 import professorRoutes from './routes/professorRoutes';
 import attendanceRoutes from './routes/attendanceRoutes';
 import notificationRoutes from './routes/notificationRoutes';
-
-// Global API Rate Limiter (Protects against DDoS / brute force)
-const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 500, // 500 requests per 15 minutes per IP
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error_code: 'RATE_LIMIT_EXCEEDED',
-    message: 'Too many requests from this IP. Please try again after 15 minutes.',
-  },
-});
-
-// Strict Rate Limiter for Authentication (prevents credential brute-forcing)
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 30, // 30 attempts per 15 minutes
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error_code: 'AUTH_RATE_LIMIT_EXCEEDED',
-    message: 'Too many login attempts. Please try again in 15 minutes.',
-  },
-});
-
-// Strict Rate Limiter for QR Scans (prevents token spray attacks)
-const scanLimiter = rateLimit({
-  windowMs: 1 * 60 * 1000, // 1 minute
-  max: 20, // max 20 scan attempts per minute
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    error_code: 'SCAN_RATE_LIMIT_EXCEEDED',
-    message: 'Scan frequency too high. Please slow down.',
-  },
-});
+import registrationRoutes from './routes/registrationRoutes';
+import hodRoutes from './routes/hodRoutes';
+import { globalIpLimiter } from './middleware/rateLimit';
+import { asyncHandler, errorHandler, sendError } from './utils/http';
 
 export const createApp = (): Application => {
   const app = express();
 
-  // 1. Security Headers (Google / OWASP Standard)
-  app.use(
-    helmet({
-      contentSecurityPolicy: false, // Flutter mobile / web compatible
-      crossOriginEmbedderPolicy: false,
-    })
-  );
+  // Behind the Vercel proxy: trust exactly one hop when reading req.ip.
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
 
-  // 2. CORS configuration
+  app.use(helmet());
+
+  // The mobile app does not need CORS; browsers are allowed only from configured origins.
   app.use(
     cors({
-      origin: '*', // For development; configure specific origins in production
-      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      origin: env.corsOrigins.length > 0 ? env.corsOrigins : false,
+      methods: ['GET', 'POST'],
       allowedHeaders: ['Content-Type', 'Authorization'],
-    })
+      maxAge: 600,
+    }),
   );
 
-  // 3. Body Parser with Size Limits (Prevents payload inflation / memory DoS)
-  app.use(express.json({ limit: '100kb' }));
-  app.use(express.urlencoded({ extended: true, limit: '100kb' }));
+  app.use(express.json({ limit: '20kb' }));
 
-  // 4. Global Rate Limiter
-  app.use('/api', apiLimiter);
-
-  // 5. Health Check Endpoint
-  app.get('/api/health', (req: Request, res: Response) => {
-    res.json({
-      status: 'ok',
-      service: 'University Dynamic QR Attendance Core Service',
-      version: '1.0.0-enterprise',
-      timestamp: new Date().toISOString(),
-    });
+  // Responses carry personal data and live QR tokens, so they must never be cached.
+  app.use('/api', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
   });
+  app.use('/api', globalIpLimiter);
 
-  // 6. API Route Handlers with targeted rate limits
-  app.use('/api/auth', authLimiter, authRoutes);
+  app.get('/', (_req: Request, res: Response) => {
+    res.json({ status: 'ok', service: 'University Attendance API' });
+  });
+  app.get(
+    '/api/health',
+    asyncHandler(async (_req, res) => {
+      await query('SELECT 1');
+      res.json({ status: 'ok', database: 'ok', timestamp: new Date().toISOString() });
+    }),
+  );
+
+  app.use('/api/auth', authRoutes);
   app.use('/api/student', studentRoutes);
   app.use('/api/professor', professorRoutes);
-  app.use('/api/attendance/scan', scanLimiter);
   app.use('/api/attendance', attendanceRoutes);
   app.use('/api/notifications', notificationRoutes);
+  app.use('/api/registrations', registrationRoutes);
+  app.use('/api/hod', hodRoutes);
 
-  // 7. 404 Handler
-  app.use((req: Request, res: Response) => {
-    res.status(404).json({
-      success: false,
-      error_code: 'NOT_FOUND',
-      message: `The endpoint ${req.method} ${req.path} was not found on this server.`,
-    });
+  app.use((_req: Request, res: Response) => {
+    sendError(res, 404, 'NOT_FOUND', 'Endpoint not found');
   });
-
-  // 8. Centralized Global Error Handler (Hides internal stack traces in production)
-  app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-    console.error('🔥 [Unhandled Server Exception]:', err);
-    res.status(err.status || 500).json({
-      success: false,
-      error_code: err.code || 'INTERNAL_SERVER_ERROR',
-      message: process.env.NODE_ENV === 'production'
-        ? 'An unexpected error occurred. Please try again later.'
-        : err.message || 'Internal server error',
-    });
-  });
+  app.use(errorHandler);
 
   return app;
 };
-

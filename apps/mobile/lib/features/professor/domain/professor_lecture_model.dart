@@ -1,113 +1,165 @@
+/// A class the professor has scheduled for a year group.
 class ProfessorLectureModel {
   final String lectureId;
+  final String courseId;
   final String courseCode;
   final String courseName;
-  final String sectionName;
-  final String academicYear;
+  final String? targetYear;
+  final String? targetSection;
+  final String audience;
+  final String classDate; // YYYY-MM-DD
+  final bool isToday;
   final String classroom;
-  final String startTime;
+  final String startTime; // HH:MM
   final String endTime;
-  final String attendanceOpensAt;
-  final String attendanceState; // 'UPCOMING' | 'ACTIVE' | 'CLOSED'
-  final String status; // 'SCHEDULED' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED'
-  final String? geofenceName;
-  final LectureCounts counts;
+  final String status; // SCHEDULED | ATTENDANCE_OPEN | COMPLETED | CANCELLED
+  final int presentCount;
+  final int eligibleCount;
 
   const ProfessorLectureModel({
     required this.lectureId,
+    required this.courseId,
     required this.courseCode,
     required this.courseName,
-    required this.sectionName,
-    required this.academicYear,
+    this.targetYear,
+    this.targetSection,
+    required this.audience,
+    required this.classDate,
+    required this.isToday,
     required this.classroom,
     required this.startTime,
     required this.endTime,
-    required this.attendanceOpensAt,
-    required this.attendanceState,
     required this.status,
-    this.geofenceName,
-    required this.counts,
+    this.presentCount = 0,
+    this.eligibleCount = 0,
   });
 
-  bool get isCancelled => status.toUpperCase() == 'CANCELLED';
+  bool get isScheduled => status == 'SCHEDULED';
+  bool get isOpen => status == 'ATTENDANCE_OPEN';
+  bool get isCompleted => status == 'COMPLETED';
+  bool get isCancelled => status == 'CANCELLED';
+
+  DateTime get date => DateTime.tryParse(classDate) ?? DateTime.now();
+  bool get isPast {
+    final now = DateTime.now();
+    return date.isBefore(DateTime(now.year, now.month, now.day));
+  }
+
+  /// Attendance can be started only on the day of the class.
+  bool get canStartAttendance => (isScheduled && isToday) || isOpen;
 
   factory ProfessorLectureModel.fromJson(Map<String, dynamic> json) {
     return ProfessorLectureModel(
-      lectureId: json['lectureId'] as String,
-      courseCode: json['courseCode'] as String,
-      courseName: json['courseName'] as String,
-      sectionName: json['sectionName'] as String,
-      academicYear: json['academicYear'] as String? ?? '',
-      classroom: json['classroom'] as String,
-      startTime: json['startTime'] as String,
-      endTime: json['endTime'] as String,
-      attendanceOpensAt: json['attendanceOpensAt'] as String,
-      attendanceState: json['attendanceState'] as String? ?? 'UPCOMING',
+      lectureId: json['lectureId'].toString(),
+      courseId: json['courseId']?.toString() ?? '',
+      courseCode: json['courseCode'] as String? ?? '',
+      courseName: json['courseName'] as String? ?? '',
+      targetYear: json['targetYear'] as String?,
+      targetSection: json['targetSection'] as String?,
+      audience: json['audience'] as String? ?? '',
+      classDate: json['classDate'] as String? ?? '',
+      isToday: json['isToday'] == true,
+      classroom: json['classroom'] as String? ?? '',
+      startTime: json['startTime'] as String? ?? '',
+      endTime: json['endTime'] as String? ?? '',
       status: json['status'] as String? ?? 'SCHEDULED',
-      geofenceName: json['geofenceName'] as String?,
-      counts: LectureCounts.fromJson(json['counts'] ?? {}),
+      presentCount: (json['presentCount'] as num?)?.toInt() ?? 0,
+      eligibleCount: (json['eligibleCount'] as num?)?.toInt() ?? 0,
     );
   }
 }
 
-class LectureCounts {
-  final int submitted;
-  final int pending;
-  final int approved;
-  final int rejected;
-
-  const LectureCounts({
-    required this.submitted,
-    required this.pending,
-    required this.approved,
-    required this.rejected,
-  });
-
-  factory LectureCounts.fromJson(Map<String, dynamic> json) {
-    return LectureCounts(
-      submitted: json['submitted'] as int? ?? 0,
-      pending: json['pending'] as int? ?? 0,
-      approved: json['approved'] as int? ?? 0,
-      rejected: json['rejected'] as int? ?? 0,
-    );
-  }
-}
-
-class AttendanceSubmissionModel {
+class CourseOption {
   final String id;
-  final String rollNumber;
-  final String studentName;
-  final String status; // 'PENDING' | 'APPROVED' | 'REJECTED'
-  final String submittedAt;
-  final int distance;
-  final int accuracy;
-  final String? rejectionReason;
+  final String code;
+  final String name;
+  final String? year;
+  final bool assigned;
 
-  const AttendanceSubmissionModel({
-    required this.id,
+  const CourseOption({required this.id, required this.code, required this.name, this.year, this.assigned = false});
+
+  factory CourseOption.fromJson(Map<String, dynamic> json) => CourseOption(
+        id: json['id'].toString(),
+        code: json['courseCode'] as String? ?? '',
+        name: json['courseName'] as String? ?? '',
+        year: json['year']?.toString(),
+        assigned: json['assigned'] == true,
+      );
+}
+
+class YearGroup {
+  final String year;
+  final int studentCount;
+  final List<SectionGroup> sections;
+
+  const YearGroup({required this.year, required this.studentCount, required this.sections});
+
+  factory YearGroup.fromJson(Map<String, dynamic> json) => YearGroup(
+        year: json['year'] as String,
+        studentCount: (json['studentCount'] as num?)?.toInt() ?? 0,
+        sections: (json['sections'] as List<dynamic>? ?? const [])
+            .map((s) => SectionGroup.fromJson(s as Map<String, dynamic>))
+            .where((s) => s.section.isNotEmpty)
+            .toList(),
+      );
+}
+
+class SectionGroup {
+  final String section;
+  final int studentCount;
+  const SectionGroup({required this.section, required this.studentCount});
+
+  factory SectionGroup.fromJson(Map<String, dynamic> json) => SectionGroup(
+        section: json['section']?.toString() ?? '',
+        studentCount: (json['studentCount'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// One row of the class register.
+class RosterEntry {
+  final String studentId;
+  final String rollNumber;
+  final String fullName;
+  final String? year;
+  final String? section;
+  final bool present;
+  final DateTime? markedAt;
+
+  const RosterEntry({
+    required this.studentId,
     required this.rollNumber,
-    required this.studentName,
-    required this.status,
-    required this.submittedAt,
-    required this.distance,
-    required this.accuracy,
-    this.rejectionReason,
+    required this.fullName,
+    this.year,
+    this.section,
+    required this.present,
+    this.markedAt,
   });
 
-  bool get isPending => status.toUpperCase() == 'PENDING';
-  bool get isApproved => status.toUpperCase() == 'APPROVED';
-  bool get isRejected => status.toUpperCase() == 'REJECTED';
+  factory RosterEntry.fromJson(Map<String, dynamic> json) => RosterEntry(
+        studentId: json['student_id']?.toString() ?? '',
+        rollNumber: json['roll_number']?.toString() ?? '',
+        fullName: json['full_name'] as String? ?? 'Student',
+        year: json['year'] as String?,
+        section: json['section']?.toString(),
+        present: json['status'] == 'PRESENT',
+        markedAt: json['marked_at'] == null ? null : DateTime.tryParse(json['marked_at'].toString())?.toLocal(),
+      );
+}
 
-  factory AttendanceSubmissionModel.fromJson(Map<String, dynamic> json) {
-    return AttendanceSubmissionModel(
-      id: json['id'] as String,
-      rollNumber: json['rollNumber'] as String,
-      studentName: json['studentName'] as String,
-      status: json['status'] as String,
-      submittedAt: json['submittedAt'] as String,
-      distance: (json['distance'] as num?)?.toInt() ?? 0,
-      accuracy: (json['accuracy'] as num?)?.toInt() ?? 0,
-      rejectionReason: json['rejectionReason'] as String?,
-    );
-  }
+class ClassRegister {
+  final ProfessorLectureModel lecture;
+  final List<RosterEntry> roster;
+  final int presentCount;
+  final int eligibleCount;
+
+  const ClassRegister({required this.lecture, required this.roster, required this.presentCount, required this.eligibleCount});
+
+  factory ClassRegister.fromJson(Map<String, dynamic> json) => ClassRegister(
+        lecture: ProfessorLectureModel.fromJson(json['lecture'] as Map<String, dynamic>),
+        roster: (json['roster'] as List<dynamic>? ?? const [])
+            .map((r) => RosterEntry.fromJson(r as Map<String, dynamic>))
+            .toList(),
+        presentCount: (json['presentCount'] as num?)?.toInt() ?? 0,
+        eligibleCount: (json['eligibleCount'] as num?)?.toInt() ?? 0,
+      );
 }

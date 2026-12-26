@@ -29,7 +29,14 @@ class SecureStorageService {
     return await _storage.read(key: _keyUserData);
   }
 
+  /// Clears the signed-in session. App settings (such as having seen the
+  /// permissions screen) stay on the device.
   Future<void> clearAll() async {
-    await _storage.deleteAll();
+    await _storage.delete(key: _keyToken);
+    await _storage.delete(key: _keyUserData);
   }
+
+  Future<String?> read(String key) => _storage.read(key: key);
+
+  Future<void> write(String key, String value) => _storage.write(key: key, value: value);
 }

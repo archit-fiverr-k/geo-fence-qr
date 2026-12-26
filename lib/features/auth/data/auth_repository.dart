@@ -37,8 +37,7 @@ class AuthRepository {
         throw Exception(response.data['message'] ?? 'Login failed');
       }
     } on DioException catch (e) {
-      final msg = e.response?.data?['message'] ?? e.message ?? 'Login request failed';
-      throw Exception(msg);
+      throw Exception(ApiClient.messageOf(e, 'Login failed. Please try again.'));
     } catch (e) {
       throw Exception(e.toString().replaceAll('Exception: ', ''));
     }

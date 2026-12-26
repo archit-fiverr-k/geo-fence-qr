@@ -1,16 +1,18 @@
+/// A class scheduled for the student's year (and section).
 class StudentClassModel {
   final String lectureId;
   final String courseCode;
   final String courseName;
   final String professorName;
   final String classroom;
+  final String audience;
+  final String classDate; // YYYY-MM-DD
+  final bool isToday;
   final String startTime;
   final String endTime;
-  final String attendanceStartTime;
-  final String windowStatus; // 'LOCKED' | 'OPEN' | 'CLOSED'
-  final int remainingSeconds;
-  final GeofenceInfo? geofence;
-  final StudentAttendanceInfo? attendance;
+  final String status; // SCHEDULED | ATTENDANCE_OPEN | COMPLETED | CANCELLED
+  final String? attendanceStatus; // PRESENT when marked
+  final DateTime? markedAt;
 
   const StudentClassModel({
     required this.lectureId,
@@ -18,95 +20,38 @@ class StudentClassModel {
     required this.courseName,
     required this.professorName,
     required this.classroom,
+    required this.audience,
+    required this.classDate,
+    required this.isToday,
     required this.startTime,
     required this.endTime,
-    required this.attendanceStartTime,
-    required this.windowStatus,
-    required this.remainingSeconds,
-    this.geofence,
-    this.attendance,
+    required this.status,
+    this.attendanceStatus,
+    this.markedAt,
   });
 
-  bool get isAttendanceOpen => windowStatus == 'OPEN';
-  bool get isLocked => windowStatus == 'LOCKED';
-  bool get isClosed => windowStatus == 'CLOSED';
-  bool get hasSubmitted => attendance != null;
+  bool get isPresent => attendanceStatus == 'PRESENT';
+  bool get isOpen => status == 'ATTENDANCE_OPEN';
+  bool get isCancelled => status == 'CANCELLED';
+  bool get isCompleted => status == 'COMPLETED';
+  bool get canScan => isOpen && !isPresent;
 
   factory StudentClassModel.fromJson(Map<String, dynamic> json) {
+    final a = json['attendance'] as Map<String, dynamic>?;
     return StudentClassModel(
-      lectureId: json['lectureId'] as String,
-      courseCode: json['courseCode'] as String,
-      courseName: json['courseName'] as String,
-      professorName: json['professorName'] as String,
-      classroom: json['classroom'] as String,
-      startTime: json['startTime'] as String,
-      endTime: json['endTime'] as String,
-      attendanceStartTime: json['attendanceStartTime'] as String,
-      windowStatus: json['windowStatus'] as String? ?? 'LOCKED',
-      remainingSeconds: (json['remainingSeconds'] as num?)?.toInt() ?? 0,
-      geofence: json['geofence'] != null ? GeofenceInfo.fromJson(json['geofence']) : null,
-      attendance: json['attendance'] != null
-          ? StudentAttendanceInfo.fromJson(json['attendance'])
-          : null,
-    );
-  }
-}
-
-class GeofenceInfo {
-  final String? id;
-  final String? name;
-  final double? latitude;
-  final double? longitude;
-  final double? radiusMeters;
-  final double? maxAccuracyMeters;
-
-  const GeofenceInfo({
-    this.id,
-    this.name,
-    this.latitude,
-    this.longitude,
-    this.radiusMeters,
-    this.maxAccuracyMeters,
-  });
-
-  factory GeofenceInfo.fromJson(Map<String, dynamic> json) {
-    return GeofenceInfo(
-      id: json['id'] as String?,
-      name: json['name'] as String?,
-      latitude: (json['latitude'] as num?)?.toDouble(),
-      longitude: (json['longitude'] as num?)?.toDouble(),
-      radiusMeters: (json['radiusMeters'] as num?)?.toDouble(),
-      maxAccuracyMeters: (json['maxAccuracyMeters'] as num?)?.toDouble(),
-    );
-  }
-}
-
-class StudentAttendanceInfo {
-  final String id;
-  final String status; // 'PENDING' | 'APPROVED' | 'REJECTED' | 'ABSENT'
-  final String submittedAt;
-  final double? distance;
-  final double? accuracy;
-
-  const StudentAttendanceInfo({
-    required this.id,
-    required this.status,
-    required this.submittedAt,
-    this.distance,
-    this.accuracy,
-  });
-
-  bool get isPending => status.toUpperCase() == 'PENDING';
-  bool get isApproved => status.toUpperCase() == 'APPROVED';
-  bool get isRejected => status.toUpperCase() == 'REJECTED';
-
-  factory StudentAttendanceInfo.fromJson(Map<String, dynamic> json) {
-    return StudentAttendanceInfo(
-      id: json['id'] as String,
-      status: json['status'] as String,
-      submittedAt: json['submittedAt'] as String? ?? '',
-      distance: (json['distance'] as num?)?.toDouble(),
-      accuracy: (json['accuracy'] as num?)?.toDouble(),
+      lectureId: json['lectureId'].toString(),
+      courseCode: json['courseCode'] as String? ?? '',
+      courseName: json['courseName'] as String? ?? '',
+      professorName: json['professorName'] as String? ?? '',
+      classroom: json['classroom'] as String? ?? '',
+      audience: json['audience'] as String? ?? '',
+      classDate: json['classDate'] as String? ?? '',
+      isToday: json['isToday'] == true,
+      startTime: json['startTime'] as String? ?? '',
+      endTime: json['endTime'] as String? ?? '',
+      status: json['status'] as String? ?? 'SCHEDULED',
+      attendanceStatus: a?['status'] as String?,
+      markedAt: a?['markedAt'] == null ? null : DateTime.tryParse(a!['markedAt'].toString())?.toLocal(),
     );
   }
 }
@@ -114,22 +59,79 @@ class StudentAttendanceInfo {
 class StudentStatsModel {
   final int totalClasses;
   final int attendedClasses;
-  final int pendingClasses;
-  final int overallPercentage;
+  final int? overallPercentage; // null until a class has been held
 
-  const StudentStatsModel({
-    required this.totalClasses,
-    required this.attendedClasses,
-    required this.pendingClasses,
-    required this.overallPercentage,
+  const StudentStatsModel({required this.totalClasses, required this.attendedClasses, this.overallPercentage});
+
+  factory StudentStatsModel.fromJson(Map<String, dynamic> json) => StudentStatsModel(
+        totalClasses: (json['totalClasses'] as num?)?.toInt() ?? 0,
+        attendedClasses: (json['attendedClasses'] as num?)?.toInt() ?? 0,
+        overallPercentage: (json['overallPercentage'] as num?)?.toInt(),
+      );
+}
+
+class StudentDashboardData {
+  final List<StudentClassModel> classes;
+  final StudentStatsModel stats;
+  const StudentDashboardData({required this.classes, required this.stats});
+}
+
+class HistoryEntry {
+  final String lectureId;
+  final String courseCode;
+  final String courseName;
+  final String professorName;
+  final String date;
+  final String startTime;
+  final String endTime;
+  final bool present;
+  final DateTime? markedAt;
+
+  const HistoryEntry({
+    required this.lectureId,
+    required this.courseCode,
+    required this.courseName,
+    required this.professorName,
+    required this.date,
+    required this.startTime,
+    required this.endTime,
+    required this.present,
+    this.markedAt,
   });
 
-  factory StudentStatsModel.fromJson(Map<String, dynamic> json) {
-    return StudentStatsModel(
-      totalClasses: json['totalClasses'] as int? ?? 0,
-      attendedClasses: json['attendedClasses'] as int? ?? 0,
-      pendingClasses: json['pendingClasses'] as int? ?? 0,
-      overallPercentage: json['overallPercentage'] as int? ?? 100,
-    );
-  }
+  factory HistoryEntry.fromJson(Map<String, dynamic> json) => HistoryEntry(
+        lectureId: json['lectureId'].toString(),
+        courseCode: json['courseCode'] as String? ?? '',
+        courseName: json['courseName'] as String? ?? '',
+        professorName: json['professorName'] as String? ?? '',
+        date: json['date'] as String? ?? '',
+        startTime: json['startTime'] as String? ?? '',
+        endTime: json['endTime'] as String? ?? '',
+        present: json['status'] == 'PRESENT',
+        markedAt: json['markedAt'] == null ? null : DateTime.tryParse(json['markedAt'].toString())?.toLocal(),
+      );
+}
+
+class SubjectSummary {
+  final String courseCode;
+  final String courseName;
+  final int total;
+  final int attended;
+  final int? percentage;
+
+  const SubjectSummary({
+    required this.courseCode,
+    required this.courseName,
+    required this.total,
+    required this.attended,
+    this.percentage,
+  });
+
+  factory SubjectSummary.fromJson(Map<String, dynamic> json) => SubjectSummary(
+        courseCode: json['courseCode'] as String? ?? '',
+        courseName: json['courseName'] as String? ?? '',
+        total: (json['total'] as num?)?.toInt() ?? 0,
+        attended: (json['attended'] as num?)?.toInt() ?? 0,
+        percentage: (json['percentage'] as num?)?.toInt(),
+      );
 }

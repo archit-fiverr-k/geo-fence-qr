@@ -1,0 +1,6 @@
+# Never upload local secrets or build output; Vercel uses its own env variables.
+.env
+.env.*
+!.env.example
+node_modules
+dist

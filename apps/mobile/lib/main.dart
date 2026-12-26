@@ -34,10 +34,9 @@ class SmartGeofenceApp extends ConsumerWidget {
     final router = ref.watch(appRouterProvider);
 
     return MaterialApp.router(
-      title: 'University QR Attendance',
+      title: 'Attendance',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.lightTheme,
-      darkTheme: AppTheme.darkTheme,
+      theme: AppTheme.light,
       themeMode: ThemeMode.light,
       routerConfig: router,
     );

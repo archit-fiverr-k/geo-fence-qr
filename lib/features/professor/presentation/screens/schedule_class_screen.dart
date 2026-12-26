@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import '../../../../theme/app_colors.dart';
 import '../../../../theme/app_text_styles.dart';
-import '../../../../utils/app_constants.dart';
-import '../../../../widgets/custom_button.dart';
-import '../../../../widgets/custom_text_field.dart';
+import '../../../../theme/app_theme.dart';
+import '../../../../theme/components.dart';
+import '../../domain/professor_lecture_model.dart';
 import '../providers/professor_provider.dart';
 
 class ScheduleClassScreen extends ConsumerStatefulWidget {
@@ -16,372 +15,483 @@ class ScheduleClassScreen extends ConsumerStatefulWidget {
 }
 
 class _ScheduleClassScreenState extends ConsumerState<ScheduleClassScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _classroomCtrl = TextEditingController(text: 'CSE-201');
+  final _room = TextEditingController();
+  CourseOption? _course;
+  String? _year;
+  String? _section; // null = whole year
+  late DateTime _date;
+  TimeOfDay? _start;
+  TimeOfDay? _end;
+  bool _submitting = false;
+  bool _triedSubmit = false;
+  String? _serverError;
 
-  // Hardcoded standard university options matching seed data
-  final String _selectedDate = DateTime.now().toIso8601String().split('T')[0];
-  String _selectedYear = '1st Year';
-  String _selectedSectionId = '44444444-4444-4444-4444-444444444444'; // Section A
-  String _selectedCourseId = '66666666-6666-6666-6666-666666666661'; // CS301
-  String _selectedGeofenceId = '55555555-5555-5555-5555-555555555555'; // CS Department
-
-  TimeOfDay _startTime = const TimeOfDay(hour: 9, minute: 0);
-  TimeOfDay _endTime = const TimeOfDay(hour: 11, minute: 0);
-
-  bool _isLoading = false;
-
-  final List<Map<String, String>> _courses = [
-    {'id': '66666666-6666-6666-6666-666666666661', 'name': 'Computer Networks (CS301)'},
-    {'id': '66666666-6666-6666-6666-666666666662', 'name': 'Database Management (CS302)'},
-    {'id': '66666666-6666-6666-6666-666666666663', 'name': 'Operating Systems (CS303)'},
-  ];
-
-  final List<Map<String, String>> _sections = [
-    {'id': '44444444-4444-4444-4444-444444444444', 'name': 'Section A'},
-  ];
-
-  String _formatTime(TimeOfDay t) {
-    final h = t.hour.toString().padLeft(2, '0');
-    final m = t.minute.toString().padLeft(2, '0');
-    return '$h:$m:00';
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _date = DateTime(now.year, now.month, now.day);
   }
 
-  String _calculateAttendanceWindow() {
-    int totalMinutes = _endTime.hour * 60 + _endTime.minute - 15;
-    if (totalMinutes < 0) totalMinutes += 24 * 60;
-    final openH = (totalMinutes ~/ 60).toString().padLeft(2, '0');
-    final openM = (totalMinutes % 60).toString().padLeft(2, '0');
-    final endH = _endTime.hour.toString().padLeft(2, '0');
-    final endM = _endTime.minute.toString().padLeft(2, '0');
-    return '$openH:$openM - $endH:$endM';
+  @override
+  void dispose() {
+    _room.dispose();
+    super.dispose();
   }
 
-  void _handleSubmit() async {
-    if (_formKey.currentState?.validate() ?? false) {
-      // Validate end time > start time
-      final startMins = _startTime.hour * 60 + _startTime.minute;
-      final endMins = _endTime.hour * 60 + _endTime.minute;
+  String _hhmm(TimeOfDay t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  int _mins(TimeOfDay t) => t.hour * 60 + t.minute;
 
-      if (endMins <= startMins) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('End time must be after start time'),
-            backgroundColor: AppColors.error,
-          ),
-        );
-        return;
+  String? get _timeError {
+    if (_start == null || _end == null) return null;
+    if (_mins(_end!) <= _mins(_start!)) return 'End time must be after the start time.';
+    return null;
+  }
+
+  bool get _valid =>
+      _course != null && _year != null && _start != null && _end != null && _timeError == null && _room.text.trim().isNotEmpty;
+
+  Future<void> _pickCourse(List<CourseOption> courses) async {
+    final picked = await showModalBottomSheet<CourseOption>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _CoursePicker(courses: courses, selected: _course),
+    );
+    if (picked != null) setState(() => _course = picked);
+  }
+
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final first = DateTime(now.year, now.month, now.day);
+    final d = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: first,
+      lastDate: first.add(const Duration(days: 180)),
+    );
+    if (d != null) setState(() => _date = d);
+  }
+
+  Future<void> _pickTime({required bool start}) async {
+    final initial = start ? (_start ?? const TimeOfDay(hour: 9, minute: 0)) : (_end ?? _plusHour(_start) ?? const TimeOfDay(hour: 10, minute: 0));
+    final t = await showTimePicker(context: context, initialTime: initial);
+    if (t == null) return;
+    setState(() {
+      if (start) {
+        _start = t;
+        if (_end == null || _mins(_end!) <= _mins(t)) _end = _plusHour(t);
+      } else {
+        _end = t;
       }
+    });
+  }
 
-      setState(() => _isLoading = true);
+  TimeOfDay? _plusHour(TimeOfDay? t) {
+    if (t == null) return null;
+    final m = (_mins(t) + 60).clamp(0, 23 * 60 + 59);
+    return TimeOfDay(hour: m ~/ 60, minute: m % 60);
+  }
 
-      try {
-        final repo = ref.read(professorRepositoryProvider);
-        await repo.scheduleClass(
-          courseId: _selectedCourseId,
-          sectionId: _selectedSectionId,
-          classDate: _selectedDate,
-          startTime: _formatTime(_startTime),
-          endTime: _formatTime(_endTime),
-          classroom: _classroomCtrl.text.trim(),
-          geofenceId: _selectedGeofenceId,
-        );
-
-        // Refresh dashboard
-        await ref.read(professorDashboardProvider.notifier).loadDashboard();
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Class scheduled successfully! Enrolled students notified.'),
-              backgroundColor: AppColors.success,
-            ),
+  Future<void> _submit() async {
+    setState(() {
+      _triedSubmit = true;
+      _serverError = null;
+    });
+    if (!_valid) return;
+    setState(() => _submitting = true);
+    try {
+      final lecture = await ref.read(professorRepositoryProvider).scheduleClass(
+            courseId: _course!.id,
+            targetYear: _year!,
+            targetSection: _section,
+            classDate: Fmt.ymd(_date),
+            startTime: _hhmm(_start!),
+            endTime: _hhmm(_end!),
+            classroom: _room.text.trim(),
           );
-          context.pop();
-        }
-      } catch (e) {
-        setState(() => _isLoading = false);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(e.toString().replaceAll('Exception: ', '')),
-              backgroundColor: AppColors.error,
-            ),
-          );
-        }
-      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Scheduled for ${lecture.audience}, ${Fmt.day(lecture.classDate)} at ${Fmt.time(lecture.startTime)}')),
+      );
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) setState(() => _serverError = messageFrom(e));
+    } finally {
+      if (mounted) setState(() => _submitting = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final courses = ref.watch(courseOptionsProvider);
+    final years = ref.watch(yearGroupsProvider);
+
     return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        title: Text('Schedule Today\'s Class', style: AppTextStyles.headlineMedium),
+      appBar: AppBar(title: const Text('Schedule class')),
+      bottomNavigationBar: SafeArea(
+        child: Container(
+          decoration: const BoxDecoration(
+            color: AppColors.surface,
+            border: Border(top: BorderSide(color: AppColors.line)),
+          ),
+          padding: const EdgeInsets.fromLTRB(kGutter, 12, kGutter, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_serverError != null) ...[
+                Notice(_serverError!),
+                const SizedBox(height: 10),
+              ],
+              FilledButton(
+                onPressed: _submitting ? null : _submit,
+                child: _submitting
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Text('Schedule class'),
+              ),
+            ],
+          ),
+        ),
       ),
-      body: Form(
-        key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(AppConstants.pagePaddingH),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(kGutter, 4, kGutter, 24),
+        children: [
+          const _FieldLabel('Subject'),
+          courses.when(
+            loading: () => const _PickerField(text: 'Loading subjects…', enabled: false),
+            error: (e, _) => _RetryRow(message: messageFrom(e), onRetry: () => ref.invalidate(courseOptionsProvider)),
+            data: (list) => _PickerField(
+              text: _course == null ? 'Choose a subject' : '${_course!.code} · ${_course!.name}',
+              placeholder: _course == null,
+              error: _triedSubmit && _course == null ? 'Choose a subject.' : null,
+              icon: Icons.unfold_more,
+              onTap: () => _pickCourse(list),
+            ),
+          ),
+          const _FieldLabel('Class for'),
+          years.when(
+            loading: () => const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
+            error: (e, _) => _RetryRow(message: messageFrom(e), onRetry: () => ref.invalidate(yearGroupsProvider)),
+            data: (groups) => _YearPicker(
+              groups: groups,
+              year: _year,
+              section: _section,
+              showError: _triedSubmit && _year == null,
+              onYear: (y) => setState(() {
+                _year = y;
+                _section = null;
+              }),
+              onSection: (s) => setState(() => _section = s),
+            ),
+          ),
+          const _FieldLabel('Date and time'),
+          _PickerField(
+            text: Fmt.longDay(Fmt.ymd(_date)),
+            icon: Icons.calendar_today_outlined,
+            onTap: _pickDate,
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _PickerField(
+                  label: 'Starts',
+                  text: _start == null ? 'Select' : Fmt.time(_hhmm(_start!)),
+                  placeholder: _start == null,
+                  error: _triedSubmit && _start == null ? 'Required' : null,
+                  icon: Icons.schedule,
+                  onTap: () => _pickTime(start: true),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _PickerField(
+                  label: 'Ends',
+                  text: _end == null ? 'Select' : Fmt.time(_hhmm(_end!)),
+                  placeholder: _end == null,
+                  error: _triedSubmit && _end == null ? 'Required' : null,
+                  icon: Icons.schedule,
+                  onTap: () => _pickTime(start: false),
+                ),
+              ),
+            ],
+          ),
+          if (_timeError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6, left: 4),
+              child: Text(_timeError!, style: AppText.small.copyWith(color: AppColors.absent)),
+            ),
+          const _FieldLabel('Room'),
+          TextField(
+            controller: _room,
+            maxLength: 60,
+            textCapitalization: TextCapitalization.words,
+            textInputAction: TextInputAction.done,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: 'e.g. Lab 2, Room 204',
+              counterText: '',
+              errorText: _triedSubmit && _room.text.trim().isEmpty ? 'Enter the room.' : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FieldLabel extends StatelessWidget {
+  final String text;
+  const _FieldLabel(this.text);
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(2, 20, 2, 8),
+        child: Text(text, style: AppText.label.copyWith(color: AppColors.ink)),
+      );
+}
+
+/// Looks like a text field, opens a picker.
+class _PickerField extends StatelessWidget {
+  final String? label;
+  final String text;
+  final bool placeholder;
+  final bool enabled;
+  final String? error;
+  final IconData? icon;
+  final VoidCallback? onTap;
+
+  const _PickerField({
+    this.label,
+    required this.text,
+    this.placeholder = false,
+    this.enabled = true,
+    this.error,
+    this.icon,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final field = InkWell(
+      onTap: enabled ? onTap : null,
+      borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+      child: InputDecorator(
+        isEmpty: false,
+        decoration: InputDecoration(
+          errorText: error,
+          suffixIcon: icon == null ? null : Icon(icon, size: 20, color: AppColors.inkMuted),
+        ),
+        child: Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: placeholder || !enabled ? AppText.body.copyWith(color: AppColors.inkFaint) : AppText.body,
+        ),
+      ),
+    );
+    if (label == null) return field;
+    return MergeSemantics(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [Text(label!, style: AppText.label), const SizedBox(height: 4), field],
+      ),
+    );
+  }
+}
+
+class _YearPicker extends StatelessWidget {
+  final List<YearGroup> groups;
+  final String? year;
+  final String? section;
+  final bool showError;
+  final ValueChanged<String> onYear;
+  final ValueChanged<String?> onSection;
+
+  const _YearPicker({
+    required this.groups,
+    required this.year,
+    required this.section,
+    required this.showError,
+    required this.onYear,
+    required this.onSection,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = groups.where((g) => g.year == year).firstOrNull;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 2.4,
           children: [
-            // ── Date Card ──────────────────────────────────────────────────
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(AppConstants.radiusLG),
-                border: Border.all(color: AppColors.border),
+            for (final g in groups)
+              _YearTile(
+                year: g.year,
+                count: g.studentCount,
+                selected: g.year == year,
+                onTap: () => onYear(g.year),
               ),
-              child: Row(
-                children: [
-                  const Icon(Icons.calendar_today_rounded, color: AppColors.primary),
-                  const SizedBox(width: 12),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Class Date', style: AppTextStyles.caption),
-                      Text(_selectedDate, style: AppTextStyles.titleMedium),
-                    ],
-                  ),
-                  const Spacer(),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: AppColors.successLight,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text('Today', style: AppTextStyles.caption.copyWith(color: AppColors.success, fontWeight: FontWeight.w700)),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            // ── Subject Dropdown ───────────────────────────────────────────
-            _DropdownField(
-              label: 'Subject',
-              value: _selectedCourseId,
-              items: _courses.map((c) => DropdownMenuItem(value: c['id'], child: Text(c['name']!))).toList(),
-              onChanged: (v) => setState(() => _selectedCourseId = v!),
-            ),
-            const SizedBox(height: 16),
-
-            // ── Year & Section Row ─────────────────────────────────────────
-            Row(
-              children: [
-                Expanded(
-                  child: _DropdownField(
-                    label: 'Academic Year',
-                    value: _selectedYear,
-                    items: const [
-                      DropdownMenuItem(value: '1st Year', child: Text('1st Year')),
-                      DropdownMenuItem(value: '2nd Year', child: Text('2nd Year')),
-                      DropdownMenuItem(value: '3rd Year', child: Text('3rd Year')),
-                      DropdownMenuItem(value: '4th Year', child: Text('4th Year')),
-                    ],
-                    onChanged: (v) => setState(() => _selectedYear = v!),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _DropdownField(
-                    label: 'Section',
-                    value: _selectedSectionId,
-                    items: _sections.map((s) => DropdownMenuItem(value: s['id'], child: Text(s['name']!))).toList(),
-                    onChanged: (v) => setState(() => _selectedSectionId = v!),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // ── Classroom ──────────────────────────────────────────────────
-            CustomTextField(
-              label: 'Classroom',
-              hint: 'e.g. CSE-201',
-              controller: _classroomCtrl,
-              prefixIcon: Icons.meeting_room_outlined,
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Please enter classroom' : null,
-            ),
-            const SizedBox(height: 16),
-
-            // ── Time Pickers ───────────────────────────────────────────────
-            Row(
-              children: [
-                Expanded(
-                  child: _TimePickerButton(
-                    label: 'Start Time',
-                    time: _startTime,
-                    onTap: () async {
-                      final t = await showTimePicker(context: context, initialTime: _startTime);
-                      if (t != null) setState(() => _startTime = t);
-                    },
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _TimePickerButton(
-                    label: 'End Time',
-                    time: _endTime,
-                    onTap: () async {
-                      final t = await showTimePicker(context: context, initialTime: _endTime);
-                      if (t != null) setState(() => _endTime = t);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // ── Geofence ───────────────────────────────────────────────────
-            _DropdownField(
-              label: 'Geofence Zone',
-              value: _selectedGeofenceId,
-              items: const [
-                DropdownMenuItem(
-                  value: '55555555-5555-5555-5555-555555555555',
-                  child: Text('CS Department – Main Block (100m)'),
-                ),
-              ],
-              onChanged: (v) => setState(() => _selectedGeofenceId = v!),
-            ),
-            const SizedBox(height: 20),
-
-            // ── Automatic 15-Minute Attendance Window Banner ──────────────
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: AppColors.primaryContainer.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.auto_awesome_rounded, color: AppColors.primary, size: 18),
-                      const SizedBox(width: 8),
-                      Text(
-                        'AUTOMATIC ATTENDANCE WINDOW',
-                        style: AppTextStyles.caption.copyWith(
-                          color: AppColors.primary,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.2,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Attendance opens: ${_calculateAttendanceWindow()}',
-                    style: AppTextStyles.headlineSmall.copyWith(color: AppColors.primary),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Students will be allowed to submit GPS attendance strictly during the last 15 minutes of class.',
-                    style: AppTextStyles.caption.copyWith(color: AppColors.textSecondary),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 28),
-
-            // ── Submit Button ──────────────────────────────────────────────
-            PrimaryButton(
-              label: 'CREATE CLASS & NOTIFY STUDENTS',
-              onPressed: _handleSubmit,
-              isLoading: _isLoading,
-              icon: Icons.check_circle_rounded,
-            ),
-            const SizedBox(height: 32),
           ],
         ),
+        if (showError)
+          Padding(
+            padding: const EdgeInsets.only(top: 6, left: 4),
+            child: Text('Choose the year this class is for.', style: AppText.small.copyWith(color: AppColors.absent)),
+          ),
+        if (selected != null && selected.sections.length > 1) ...[
+          const SizedBox(height: 14),
+          const Text('Section', style: AppText.label),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 0,
+            children: [
+              ChoiceChip(
+                label: Text('Whole year · ${selected.studentCount}'),
+                selected: section == null,
+                onSelected: (_) => onSection(null),
+              ),
+              for (final s in selected.sections)
+                ChoiceChip(
+                  label: Text('Section ${s.section} · ${s.studentCount}'),
+                  selected: section == s.section,
+                  onSelected: (_) => onSection(s.section),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _YearTile extends StatelessWidget {
+  final String year;
+  final int count;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _YearTile({required this.year, required this.count, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Material(
+        color: AppColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+          side: BorderSide(color: selected ? AppColors.brand : AppColors.lineStrong, width: selected ? 2 : 1),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(year, style: AppText.heading),
+                Text(count == 0 ? 'No students yet' : count == 1 ? '1 student' : '$count students', style: AppText.small),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 }
 
-class _DropdownField extends StatelessWidget {
-  final String label;
-  final String value;
-  final List<DropdownMenuItem<String>> items;
-  final ValueChanged<String?> onChanged;
+class _CoursePicker extends StatefulWidget {
+  final List<CourseOption> courses;
+  final CourseOption? selected;
+  const _CoursePicker({required this.courses, this.selected});
 
-  const _DropdownField({
-    required this.label,
-    required this.value,
-    required this.items,
-    required this.onChanged,
-  });
+  @override
+  State<_CoursePicker> createState() => _CoursePickerState();
+}
+
+class _CoursePickerState extends State<_CoursePicker> {
+  String _q = '';
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: AppTextStyles.labelLarge),
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(AppConstants.radiusLG),
-            border: Border.all(color: AppColors.border, width: 1.5),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              isExpanded: true,
-              value: value,
-              items: items,
-              onChanged: onChanged,
+    final q = _q.toLowerCase();
+    final list = widget.courses
+        .where((c) => q.isEmpty || c.name.toLowerCase().contains(q) || c.code.toLowerCase().contains(q))
+        .toList();
+    final mine = list.where((c) => c.assigned).toList();
+    final rest = list.where((c) => !c.assigned).toList();
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.75,
+      maxChildSize: 0.95,
+      builder: (context, controller) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(kGutter, 0, kGutter, 8),
+            child: TextField(
+              autofocus: false,
+              onChanged: (v) => setState(() => _q = v.trim()),
+              decoration: const InputDecoration(
+                hintText: 'Search by name or code',
+                prefixIcon: Icon(Icons.search, size: 20),
+              ),
             ),
           ),
-        ),
-      ],
+          Expanded(
+            child: list.isEmpty
+                ? const MessageView(icon: Icons.search_off, title: 'No matching subjects', compact: true)
+                : ListView(
+                    controller: controller,
+                    children: [
+                      if (mine.isNotEmpty) ...[
+                        const Padding(padding: EdgeInsets.fromLTRB(20, 8, 20, 4), child: Text('Your subjects', style: AppText.sectionLabel)),
+                        for (final c in mine) _tile(c),
+                      ],
+                      if (rest.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                          child: Text(mine.isEmpty ? 'All subjects' : 'Other subjects', style: AppText.sectionLabel),
+                        ),
+                        for (final c in rest) _tile(c),
+                      ],
+                      const SizedBox(height: 16),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tile(CourseOption c) {
+    final sel = widget.selected?.id == c.id;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+      title: Text(c.name, style: AppText.body),
+      subtitle: Text([c.code, if (c.year != null) c.year!].join(' · '), style: AppText.small),
+      trailing: sel ? const Icon(Icons.check, color: AppColors.brand) : null,
+      onTap: () => Navigator.pop(context, c),
     );
   }
 }
 
-class _TimePickerButton extends StatelessWidget {
-  final String label;
-  final TimeOfDay time;
-  final VoidCallback onTap;
-
-  const _TimePickerButton({
-    required this.label,
-    required this.time,
-    required this.onTap,
-  });
+class _RetryRow extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  const _RetryRow({required this.message, required this.onRetry});
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: AppTextStyles.labelLarge),
-        const SizedBox(height: 8),
-        InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(AppConstants.radiusLG),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(AppConstants.radiusLG),
-              border: Border.all(color: AppColors.border, width: 1.5),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.access_time_rounded, size: 20, color: AppColors.primary),
-                const SizedBox(width: 8),
-                Text(time.format(context), style: AppTextStyles.titleMedium),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => Notice(message, actionLabel: 'Try again', onAction: onRetry);
 }

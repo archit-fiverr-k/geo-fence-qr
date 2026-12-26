@@ -1,7 +1,8 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
 import '../../../core/constants/api_constants.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/services/location_service.dart';
 import '../domain/attendance_session_model.dart';
 import '../domain/professor_lecture_model.dart';
 
@@ -10,147 +11,139 @@ class ProfessorRepository {
 
   ProfessorRepository([ApiClient? client]) : _client = client ?? ApiClient();
 
-  /// Fetch today's classes for the logged-in professor / principal
-  Future<List<ProfessorLectureModel>> getTodayClasses() async {
+  Exception _fail(Object e, String fallback) => Exception(ApiClient.messageOf(e, fallback));
+
+  /// Classes from a week ago to two weeks ahead, plus any open session.
+  Future<List<ProfessorLectureModel>> getClasses() async {
     try {
-      final response = await _client.dio.get(ApiConstants.schedules);
-      if (response.data['success'] == true) {
-        final list = (response.data['schedules'] as List<dynamic>? ?? []).map((c) {
-          return ProfessorLectureModel(
-            lectureId: c['id'] ?? '',
-            courseCode: c['courseCode'] ?? '',
-            courseName: c['courseName'] ?? '',
-            sectionName: 'Section A',
-            academicYear: '2026-2027',
-            classroom: c['classroom'] ?? '',
-            startTime: c['startTime'] ?? '',
-            endTime: c['endTime'] ?? '',
-            attendanceOpensAt: c['startTime'] ?? '',
-            attendanceState: 'UPCOMING',
-            status: 'SCHEDULED',
-            counts: const LectureCounts(submitted: 0, pending: 0, approved: 0, rejected: 0),
-          );
-        }).toList();
-        return list;
-      }
-      return [];
+      final response = await _client.dio.get(ApiConstants.professorDashboard);
+      return (response.data['classes'] as List<dynamic>? ?? const [])
+          .map((c) => ProfessorLectureModel.fromJson(c as Map<String, dynamic>))
+          .toList();
     } on DioException catch (e) {
-      debugPrint('Error getting classes: $e');
-      return [];
+      throw _fail(e, 'Could not load your classes.');
     }
   }
 
-  /// Start attendance session (Calls atomic backend PostgreSQL transaction)
-  Future<AttendanceSessionModel> startAttendanceSession(String scheduleId) async {
+  Future<List<CourseOption>> getCourses() async {
     try {
-      final response = await _client.dio.post(
-        ApiConstants.startAttendanceSession,
-        data: {'scheduleId': scheduleId, 'qrRefreshSeconds': 20},
-      );
-
-      if (response.data['success'] == true) {
-        final session = response.data['session'];
-        final currentQr = response.data['currentQr'];
-        return AttendanceSessionModel(
-          sessionId: (session?['id'] ?? '') as String,
-          lectureId: scheduleId,
-          currentTokenId: (currentQr?['id'] ?? '') as String?,
-          status: (session?['status'] ?? 'ACTIVE') as String,
-          token: (currentQr?['token'] ?? '') as String?,
-          sequenceNumber: (currentQr?['generation'] as num?)?.toInt() ?? 1,
-          expiresAt: currentQr?['expiresAt'] != null
-              ? DateTime.tryParse(currentQr['expiresAt'].toString())
-              : null,
-        );
-      } else {
-        throw Exception(response.data['message'] ?? 'Could not start session');
-      }
+      final response = await _client.dio.get(ApiConstants.professorCourses);
+      return (response.data['courses'] as List<dynamic>? ?? const [])
+          .map((c) => CourseOption.fromJson(c as Map<String, dynamic>))
+          .toList();
     } on DioException catch (e) {
-      final msg = e.response?.data?['message'] ?? e.message ?? 'Error starting session';
-      throw Exception(msg);
+      throw _fail(e, 'Could not load subjects.');
     }
   }
 
-  /// End attendance session
-  Future<void> endAttendanceSession(String sessionId) async {
+  Future<List<YearGroup>> getYearGroups() async {
     try {
-      final response = await _client.dio.post(
-        ApiConstants.endAttendanceSession(sessionId),
-      );
-      if (response.data['success'] != true) {
-        throw Exception(response.data['message'] ?? 'Could not end session');
-      }
+      final response = await _client.dio.get(ApiConstants.professorYears);
+      return (response.data['years'] as List<dynamic>? ?? const [])
+          .map((y) => YearGroup.fromJson(y as Map<String, dynamic>))
+          .toList();
     } on DioException catch (e) {
-      final msg = e.response?.data?['message'] ?? e.message ?? 'Error ending session';
-      throw Exception(msg);
+      throw _fail(e, 'Could not load year groups.');
     }
   }
 
-  /// Manually rotate QR code
-  Future<void> rotateQr(String sessionId) async {
-    try {
-      await _client.dio.post(ApiConstants.rotateQr(sessionId));
-    } catch (e) {
-      debugPrint('Error rotating QR: $e');
-    }
-  }
-
-  /// Fetch live session status, active rotating QR, and attendees
-  Future<Map<String, dynamic>> getLiveSession(String sessionId) async {
-    try {
-      final response = await _client.dio.get(ApiConstants.sessionDetails(sessionId));
-      if (response.data['success'] == true) {
-        final session = response.data['session'] ?? {};
-        final attendeesRaw = session['recentCheckIns'] as List<dynamic>? ?? [];
-        final attendees = attendeesRaw.map((a) {
-          return PresentStudentModel(
-            studentId: a['studentIdNumber'] as String? ?? a['recordId'] as String,
-            rollNumber: a['studentIdNumber'] as String? ?? '',
-            fullName: a['studentName'] as String? ?? 'Student',
-            markedAt: DateTime.tryParse(a['markedAt']?.toString() ?? '') ?? DateTime.now(),
-          );
-        }).toList();
-
-        return {
-          'session': session,
-          'currentToken': session['currentQr'],
-          'presentStudents': attendees,
-          'presentCount': session['presentCount'] ?? attendees.length,
-          'totalEnrolled': session['totalEnrolled'] ?? 0,
-          'remainingCount': session['remainingCount'] ?? 0,
-        };
-      }
-      throw Exception(response.data['message'] ?? 'Failed to get live session');
-    } on DioException catch (e) {
-      final msg = e.response?.data?['message'] ?? e.message ?? 'Error loading live session';
-      throw Exception(msg);
-    }
-  }
-
-  /// Schedule a class lecture
-  Future<void> scheduleClass({
+  Future<ProfessorLectureModel> scheduleClass({
     required String courseId,
-    required String sectionId,
-    required dynamic classDate,
+    required String targetYear,
+    String? targetSection,
+    required String classDate,
     required String startTime,
     required String endTime,
     required String classroom,
-    String? geofenceId,
   }) async {
     try {
-      final date = classDate is DateTime ? classDate : DateTime.tryParse(classDate.toString()) ?? DateTime.now();
-      await _client.dio.post(
-        ApiConstants.schedules,
+      final response = await _client.dio.post(
+        ApiConstants.scheduleClass,
         data: {
           'courseId': courseId,
-          'dayOfWeek': date.weekday,
+          'targetYear': targetYear,
+          if (targetSection != null && targetSection.isNotEmpty) 'targetSection': targetSection,
+          'classDate': classDate,
           'startTime': startTime,
           'endTime': endTime,
           'classroom': classroom,
         },
       );
-    } catch (e) {
-      debugPrint('Error scheduling class: $e');
+      return ProfessorLectureModel.fromJson(response.data['lecture'] as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw _fail(e, 'Could not schedule the class.');
+    }
+  }
+
+  Future<void> cancelClass(String lectureId) async {
+    try {
+      await _client.dio.post(ApiConstants.cancelClass(lectureId));
+    } on DioException catch (e) {
+      throw _fail(e, 'Could not cancel the class.');
+    }
+  }
+
+  Future<ClassRegister> getClassAttendance(String lectureId) async {
+    try {
+      final response = await _client.dio.get(ApiConstants.classAttendance(lectureId));
+      return ClassRegister.fromJson(response.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw _fail(e, 'Could not load the register.');
+    }
+  }
+
+  /// Opens (or resumes) the attendance session. The professor's current
+  /// location becomes the classroom geofence centre.
+  Future<AttendanceSessionModel> startAttendanceSession(String lectureId, Position position, {int? radiusM}) async {
+    try {
+      final response = await _client.dio.post(
+        ApiConstants.startAttendanceSession,
+        data: {
+          'lectureId': lectureId,
+          ...LocationService.toPayload(position),
+          if (radiusM != null) 'radiusM': radiusM,
+        },
+      );
+      return AttendanceSessionModel.fromStartJson(lectureId, response.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw _fail(e, 'Could not start attendance.');
+    }
+  }
+
+  /// Closes the session: the current QR is invalidated and the class completed.
+  Future<void> endAttendanceSession(String sessionId) async {
+    try {
+      await _client.dio.post(ApiConstants.endAttendanceSession, data: {'sessionId': sessionId});
+    } on DioException catch (e) {
+      throw _fail(e, 'Could not end attendance.');
+    }
+  }
+
+  /// Forces a new QR code (e.g. if someone photographed the screen).
+  Future<LiveQrToken?> rotateQr(String sessionId) async {
+    try {
+      final response = await _client.dio.post(ApiConstants.rotateQr, data: {'sessionId': sessionId});
+      return LiveQrToken.fromJson(response.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw _fail(e, 'Could not change the QR code.');
+    }
+  }
+
+  /// Long-poll: returns as soon as the QR code differs from [since]
+  /// (a student scanned or it expired), or after about 8 seconds.
+  Future<LiveSessionSnapshot> getLiveSession(String sessionId, {int? since, bool wait = false}) async {
+    try {
+      final response = await _client.dio.get(
+        ApiConstants.liveSession(sessionId),
+        queryParameters: {
+          if (since != null) 'since': since,
+          if (wait) 'wait': '1',
+        },
+        options: Options(receiveTimeout: const Duration(seconds: 20)),
+      );
+      return LiveSessionSnapshot.fromJson(response.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw _fail(e, 'Lost connection to the attendance session.');
     }
   }
 }

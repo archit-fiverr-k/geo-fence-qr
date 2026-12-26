@@ -7,17 +7,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Smart Geofence</string>
+	<string>Attendence</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Smart Geofence Attendance requires your location to verify your presence on campus during class hours.</string>
+	<string>Attendence requires your location to verify your presence on campus during class hours.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Smart Geofence Attendance requires background location to automatically verify campus entry.</string>
+	<string>Attendence requires background location to automatically verify campus entry.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
-	<string>Smart Geofence Attendance requires background location to automatically verify campus entry.</string>
+	<string>Attendence requires background location to automatically verify campus entry.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access is required to scan the single-use dynamic attendance QR code displayed by your professor.</string>
 	<key>CFBundleInfoDictionaryVersion</key>

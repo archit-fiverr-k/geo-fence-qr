@@ -1,20 +1,45 @@
-import { Pool } from 'pg';
-import dotenv from 'dotenv';
+import { Pool, PoolClient, QueryResultRow } from 'pg';
+import { env } from './env';
 
-dotenv.config();
-
-const connectionString = process.env.DATABASE_URL || 'postgresql://postgres@localhost:5432/university_attendance';
+const connectionString = env.databaseUrl;
+const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(connectionString);
 
 export const pool = new Pool({
   connectionString,
-  ssl: false,
-  max: 20,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000,
+  // Verify the server certificate for remote databases (Neon uses public CAs).
+  ssl: isLocal ? false : { rejectUnauthorized: true },
+  max: env.dbPoolMax,
+  idleTimeoutMillis: 10_000,
+  connectionTimeoutMillis: 10_000,
+  query_timeout: 15_000,
 });
 
 pool.on('error', (err) => {
-  console.error('Unexpected error on idle PostgreSQL client', err);
+  console.error('Unexpected error on idle PostgreSQL client', err.message);
 });
 
-export const query = (text: string, params?: any[]) => pool.query(text, params);
+/** Current UTC wall-clock time, matching the `timestamp without time zone` columns. */
+export const NOW_UTC = `(now() AT TIME ZONE 'UTC')`;
+
+export const query = <T extends QueryResultRow = any>(text: string, params?: any[]) =>
+  pool.query<T>(text, params);
+
+/** Runs `fn` inside a transaction and always releases the client. */
+export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      /* connection may already be broken */
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}

@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import bcrypt from 'bcrypt';
+import bcrypt from 'bcryptjs';
 import { pool } from '../config/db';
 
 async function initDatabase() {
@@ -150,3 +150,4 @@ async function initDatabase() {
 }
 
 initDatabase();
+

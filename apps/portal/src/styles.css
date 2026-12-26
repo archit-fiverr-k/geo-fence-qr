@@ -1,0 +1,50 @@
+@import '@astryxdesign/theme-neutral/fonts.css';
+@import '@astryxdesign/core/reset.css';
+@import '@astryxdesign/core/astryx.css';
+@import '@astryxdesign/theme-neutral/theme.css';
+
+/* Layout only. Colours, type and controls come from Astryx. */
+.page { max-width: 1040px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr); }
+.page-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+.stack { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.tight { display: grid; gap: 4px; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.row-end { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.filters { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end; }
+.two { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.box { background: var(--color-background-card); border: 1px solid var(--color-border); border-radius: var(--radius-container); overflow: hidden; }
+.box-scroll { overflow-x: auto; }
+/* Astryx sets its own minimum inline; on a phone the table should scroll, not squash. */
+.box-scroll table { min-width: 640px !important; }
+
+.class-row { display: grid; grid-template-columns: 128px minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 16px; }
+.class-row + .class-row { border-top: 1px solid var(--color-border); }
+
+.auth { min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 24px; padding: 24px 16px; background: var(--color-background-body); }
+.auth-panel { width: min(400px, calc(100vw - 32px)); background: var(--color-background-card); border: 1px solid var(--color-border); border-radius: var(--radius-container); padding: 24px; display: grid; gap: 20px; }
+.auth-panel.wide { width: min(560px, calc(100vw - 32px)); }
+
+.live { min-height: 100dvh; background: var(--color-background-body); display: grid; grid-template-rows: auto 1fr; }
+.live-head { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; padding: 16px 24px; border-bottom: 1px solid var(--color-border); background: var(--color-background-surface); }
+.live-body { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; padding: 24px; align-items: start; }
+.qr { justify-self: center; width: min(100%, calc(100dvh - 190px)); min-width: 240px; background: #fff; border: 1px solid var(--color-border); border-radius: var(--radius-container); padding: 8%; }
+.qr svg { display: block; width: 100%; height: auto; }
+.live-count { font-size: 64px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; }
+.names { list-style: none; margin: 0; padding: 0; max-height: calc(100dvh - 380px); min-height: 160px; overflow-y: auto; }
+.names li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 16px; }
+.names li + li { border-top: 1px solid var(--color-border); }
+
+.checks { display: grid; gap: 8px; max-height: 50dvh; overflow-y: auto; }
+.secret { font: 600 22px/1.4 ui-monospace, Consolas, monospace; padding: 12px 16px; background: var(--color-background-muted); border-radius: var(--radius-element); user-select: all; text-align: center; }
+
+@media (max-width: 800px) {
+  .page { padding: 16px 16px 48px; }
+  .class-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .class-row .row-end { justify-content: flex-start; }
+  .live-body { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+  .live-head { padding: 12px 16px; }
+  .names { max-height: none; }
+  .filters { grid-template-columns: minmax(0, 1fr); }
+  .segments { overflow-x: auto; }
+  .segments > * { min-width: 420px; }
+}

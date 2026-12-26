@@ -54,3 +54,6 @@ dist/
 # Editor / Agent
 .kilo/
 .next/
+
+# Local test credentials
+*.local.md

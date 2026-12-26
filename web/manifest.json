@@ -1,6 +1,6 @@
 {
-    "name": "Smart Geofence Attendance",
-    "short_name": "Smart Geofence",
+    "name": "Attendence",
+    "short_name": "Attendence",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#F0F4FF",

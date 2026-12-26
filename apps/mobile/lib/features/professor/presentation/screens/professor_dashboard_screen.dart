@@ -3,8 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../theme/app_colors.dart';
 import '../../../../theme/app_text_styles.dart';
-import '../../../../utils/app_constants.dart';
+import '../../../../theme/components.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../auth/presentation/widgets/account_sheet.dart';
 import '../../domain/professor_lecture_model.dart';
 import '../providers/professor_provider.dart';
 
@@ -13,303 +14,279 @@ class ProfessorDashboardScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final authState = ref.watch(authNotifierProvider);
-    final dashboardState = ref.watch(professorDashboardProvider);
-    final profName = authState.user?.fullName ?? 'Professor';
-    final empId = authState.user?.employeeId ?? 'EMP001';
+    final state = ref.watch(professorDashboardProvider);
+    final user = ref.watch(authNotifierProvider).user;
+    final notifier = ref.read(professorDashboardProvider.notifier);
 
     return Scaffold(
-      backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Faculty Portal', style: AppTextStyles.titleMedium),
-            Text(
-              'Welcome, $profName 👋',
-              style: AppTextStyles.headlineSmall.copyWith(fontWeight: FontWeight.w700),
-            ),
-          ],
-        ),
+        title: const Text('Classes'),
         actions: [
-          Container(
-            margin: const EdgeInsets.only(right: 16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: IconButton(
-              icon: const Icon(Icons.logout_rounded, size: 20),
-              tooltip: 'Logout',
-              onPressed: () => ref.read(authNotifierProvider.notifier).logout(),
-            ),
+          IconButton(
+            tooltip: 'Account',
+            icon: const Icon(Icons.account_circle_outlined),
+            onPressed: () => showAccountSheet(context, ref),
           ),
+          const SizedBox(width: 4),
         ],
       ),
-      body: RefreshIndicator(
-        color: AppColors.primary,
-        onRefresh: () => ref.read(professorDashboardProvider.notifier).loadDashboard(),
-        child: dashboardState.isLoading && dashboardState.todayClasses.isEmpty
-            ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
-            : ListView(
-                padding: const EdgeInsets.all(AppConstants.pagePaddingH),
-                children: [
-                  // ── Faculty Profile Summary Card ──
-                  Container(
-                    padding: const EdgeInsets.all(22),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: AppColors.heroGradient,
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(24),
-                      boxShadow: const [AppColors.floatingShadow],
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 56,
-                          height: 56,
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.2),
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
-                          ),
-                          child: const Icon(Icons.account_balance_rounded, color: Colors.white, size: 28),
-                        ),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'FACULTY ID: $empId',
-                                style: AppTextStyles.overline.copyWith(
-                                  color: Colors.white.withValues(alpha: 0.85),
-                                  letterSpacing: 1.2,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                profName,
-                                style: AppTextStyles.headlineMedium.copyWith(color: Colors.white),
-                              ),
-                              Text(
-                                'Department of Computer Science',
-                                style: AppTextStyles.caption.copyWith(color: Colors.white.withValues(alpha: 0.85)),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // ── Today's Classes Header ──
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text("Today's Lectures", style: AppTextStyles.displaySmall),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: AppColors.primaryContainer,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          '${dashboardState.todayClasses.length} Scheduled',
-                          style: AppTextStyles.caption.copyWith(
-                            color: AppColors.primary,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-
-                  if (dashboardState.todayClasses.isEmpty)
-                    Container(
-                      padding: const EdgeInsets.all(36),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(22),
-                        border: Border.all(color: AppColors.border),
-                        boxShadow: const [AppColors.softShadow],
-                      ),
-                      child: Center(
-                        child: Column(
-                          children: [
-                            const Icon(Icons.school_outlined, size: 48, color: AppColors.textTertiary),
-                            const SizedBox(height: 16),
-                            Text('No classes scheduled for today', style: AppTextStyles.headlineSmall),
-                            const SizedBox(height: 8),
-                            Text(
-                              'Assigned university courses will appear here automatically.',
-                              style: AppTextStyles.bodyMedium,
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  else
-                    ...dashboardState.todayClasses.map((item) => _ClassCard(classItem: item)),
-                ],
-              ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () async {
+          final created = await context.push<bool>('/professor/schedule');
+          if (created == true) notifier.loadDashboard();
+        },
+        icon: const Icon(Icons.add),
+        label: const Text('Schedule class'),
       ),
+      body: RefreshIndicator(
+        onRefresh: notifier.loadDashboard,
+        child: _body(context, ref, state, user?.fullName, user?.departmentName),
+      ),
+    );
+  }
+
+  Widget _body(BuildContext context, WidgetRef ref, ProfessorDashboardState state, String? name, String? dept) {
+    if (!state.hasLoaded && state.isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (!state.hasLoaded && state.errorMessage != null) {
+      return ListView(children: [
+        MessageView(
+          icon: Icons.cloud_off_outlined,
+          title: 'Could not load your classes',
+          message: state.errorMessage,
+          actionLabel: 'Try again',
+          onAction: () => ref.read(professorDashboardProvider.notifier).loadDashboard(),
+        ),
+      ]);
+    }
+
+    final today = DateTime.now();
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(kGutter, 0, kGutter, 112),
+      children: [
+        if (name != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 4),
+            child: Text([name, if (dept != null) dept].join(' · '), style: AppText.bodyMuted),
+          ),
+        if (state.open.isNotEmpty) ...[
+          const SectionHeader('Attendance in progress'),
+          for (final l in state.open) _ClassCard(lecture: l),
+        ],
+        SectionHeader('Today · ${Fmt.longDay(Fmt.ymd(today))}'),
+        if (state.today.isEmpty)
+          const _InlineEmpty('No classes today. Use “Schedule class” to add one.')
+        else
+          for (final l in state.today) _ClassCard(lecture: l),
+        if (state.upcoming.isNotEmpty) ...[
+          const SectionHeader('Upcoming'),
+          for (final l in state.upcoming) _ClassCard(lecture: l),
+        ],
+        if (state.recent.isNotEmpty) ...[
+          const SectionHeader('Past 7 days'),
+          for (final l in state.recent) _ClassCard(lecture: l),
+        ],
+      ],
     );
   }
 }
 
-class _ClassCard extends StatelessWidget {
-  final ProfessorLectureModel classItem;
-
-  const _ClassCard({required this.classItem});
+class _InlineEmpty extends StatelessWidget {
+  final String text;
+  const _InlineEmpty(this.text);
 
   @override
   Widget build(BuildContext context) {
-    final isActive = classItem.attendanceState == 'ACTIVE';
-
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(22),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: isActive ? AppColors.success : AppColors.border,
-          width: isActive ? 2 : 1,
-        ),
-        boxShadow: const [AppColors.softShadow],
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.line),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Course Name & Code Badge
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Text(
-                  classItem.courseName,
-                  style: AppTextStyles.headlineMedium,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppColors.primaryContainer,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  classItem.courseCode,
-                  style: AppTextStyles.caption.copyWith(
-                    color: AppColors.primary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
+      child: Text(text, style: AppText.bodyMuted),
+    );
+  }
+}
 
-          // Section & Room Row
-          Row(
-            children: [
-              const Icon(Icons.meeting_room_outlined, size: 16, color: AppColors.textTertiary),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '${classItem.sectionName} • ${classItem.classroom}',
-                  style: AppTextStyles.bodyMedium,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
+class _ClassCard extends ConsumerWidget {
+  final ProfessorLectureModel lecture;
+  const _ClassCard({required this.lecture});
 
-          // Schedule & Active Status Row (using Wrap to prevent overflow on narrow screens)
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
+  (String, Tone) get _status {
+    if (lecture.isOpen) return ('Attendance open', Tone.open);
+    if (lecture.isCompleted) return ('Completed', Tone.neutral);
+    if (lecture.isCancelled) return ('Cancelled', Tone.absent);
+    if (lecture.isPast) return ('Not taken', Tone.neutral);
+    return ('Scheduled', Tone.brand);
+  }
+
+  void _open(BuildContext context) {
+    if (lecture.isOpen) {
+      context.push('/professor/attendance/${lecture.lectureId}');
+    } else if (lecture.isCompleted) {
+      context.push('/professor/register/${lecture.lectureId}');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final (label, tone) = _status;
+    final muted = lecture.isCancelled;
+    final canCancel = lecture.isScheduled && !lecture.isPast;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Panel(
+        padding: EdgeInsets.zero,
+        borderColor: lecture.isOpen ? AppColors.open : null,
+        onTap: (lecture.isOpen || lecture.isCompleted) ? () => _open(context) : null,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 4, 14),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.access_time_rounded, size: 16, color: AppColors.textTertiary),
-                  const SizedBox(width: 6),
-                  Text(
-                    '${classItem.startTime} - ${classItem.endTime}',
-                    style: AppTextStyles.caption,
+                  SizedBox(
+                    width: 72,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (!lecture.isToday)
+                          Text(Fmt.day(lecture.classDate), style: AppText.small.copyWith(color: AppColors.inkMuted)),
+                        Text(Fmt.time(lecture.startTime),
+                            style: AppText.mono.copyWith(color: muted ? AppColors.inkFaint : AppColors.ink, fontWeight: FontWeight.w600)),
+                        Text(Fmt.time(lecture.endTime), style: AppText.mono.copyWith(fontSize: 13, color: AppColors.inkFaint)),
+                      ],
+                    ),
                   ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          lecture.courseName,
+                          style: AppText.heading.copyWith(
+                            color: muted ? AppColors.inkFaint : AppColors.ink,
+                            decoration: muted ? TextDecoration.lineThrough : null,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text('${lecture.courseCode} · ${lecture.audience}', style: AppText.label),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            StatusTag(label, tone: tone),
+                            if (lecture.classroom.isNotEmpty)
+                              Text(lecture.classroom, style: AppText.small.copyWith(color: AppColors.inkMuted)),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (canCancel)
+                    PopupMenuButton<String>(
+                      tooltip: 'More',
+                      icon: const Icon(Icons.more_vert, color: AppColors.inkMuted),
+                      onSelected: (_) => _confirmCancel(context, ref),
+                      itemBuilder: (_) => const [PopupMenuItem(value: 'cancel', child: Text('Cancel class'))],
+                    )
+                  else
+                    const SizedBox(width: 12),
                 ],
               ),
-              if (isActive)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: AppColors.successContainer,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: const BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: AppColors.success,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'LIVE',
-                        style: AppTextStyles.overline.copyWith(
-                          color: AppColors.successDark,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 10,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-          const Divider(height: 24, color: AppColors.divider),
-
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: () {
-                context.push('/professor/attendance/${classItem.lectureId}');
-              },
-              icon: Icon(
-                isActive ? Icons.fullscreen_rounded : Icons.qr_code_scanner_rounded,
-                size: 20,
-              ),
-              label: Text(
-                isActive ? 'OPEN ATTENDANCE SCREEN' : 'START ATTENDANCE',
-                style: const TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.5),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: isActive ? AppColors.success : AppColors.primary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                elevation: 0,
-              ),
             ),
+            if (lecture.isOpen || lecture.isCompleted || (lecture.isScheduled && lecture.isToday))
+              _CardFooter(lecture: lecture, onOpen: () => _open(context)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmCancel(BuildContext context, WidgetRef ref) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cancel this class?'),
+        content: Text(
+          '${lecture.courseName}, ${Fmt.day(lecture.classDate)} at ${Fmt.time(lecture.startTime)}. '
+          'Students in ${lecture.audience} will see it as cancelled.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep class')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: AppColors.absent),
+            child: const Text('Cancel class'),
           ),
         ],
       ),
     );
+    if (ok != true || !context.mounted) return;
+    try {
+      await ref.read(professorDashboardProvider.notifier).cancelClass(lecture.lectureId);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(messageFrom(e))));
+      }
+    }
+  }
+}
+
+class _CardFooter extends StatelessWidget {
+  final ProfessorLectureModel lecture;
+  final VoidCallback onOpen;
+  const _CardFooter({required this.lecture, required this.onOpen});
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget left;
+    final Widget action;
+
+    if (lecture.isScheduled) {
+      left = Text('${lecture.eligibleCount} students', style: AppText.label);
+      action = FilledButton(
+        onPressed: () => _confirmStart(context),
+        child: const Text('Start attendance'),
+      );
+    } else if (lecture.isOpen) {
+      left = Text('${lecture.presentCount} of ${lecture.eligibleCount} marked', style: AppText.label);
+      action = FilledButton(onPressed: onOpen, child: const Text('Show QR code'));
+    } else {
+      left = Text('${lecture.presentCount} of ${lecture.eligibleCount} present', style: AppText.label);
+      action = TextButton(onPressed: onOpen, child: const Text('View register'));
+    }
+
+    return Container(
+      decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.line))),
+      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+      child: Row(children: [Expanded(child: left), action]),
+    );
+  }
+
+  Future<void> _confirmStart(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Start attendance?'),
+        content: Text(
+          'Start this from inside ${lecture.classroom.isEmpty ? 'the classroom' : lecture.classroom}. '
+          'Your current location sets the area students must be in to mark attendance.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not yet')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Start')),
+        ],
+      ),
+    );
+    if (ok == true && context.mounted) {
+      context.push('/professor/attendance/${lecture.lectureId}');
+    }
   }
 }
